@@ -1,0 +1,193 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --cream: #F5EBDD;
+    --ink: #191516;
+    --orchid: #E9A0C9;
+    --border: #E3D5C3;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    background-color: #F5EBDD;
+  }
+
+  body {
+    background-color: #F5EBDD;
+    color: #191516;
+    font-family: 'Plus Jakarta Sans', 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    color: #191516;
+    letter-spacing: -0.025em;
+  }
+}
+
+/* Warm Editorial Scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #F5EBDD;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #D8CABE;
+  border-radius: 9999px;
+  border: 2px solid #F5EBDD;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #BFAFA3;
+}
+
+/* Selection */
+::selection {
+  background-color: #E9A0C9;
+  color: #191516;
+}
+
+/* Editorial Button Utilities */
+.btn-ink {
+  background-color: #191516;
+  color: #F5EBDD;
+  font-weight: 600;
+  border-radius: 9999px;
+  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: 0 2px 8px -1px rgba(25, 21, 22, 0.12);
+}
+
+.btn-ink:hover {
+  background-color: #2B2326;
+  transform: scale(1.02);
+  box-shadow: 0 4px 16px -2px rgba(25, 21, 22, 0.22);
+}
+
+.btn-orchid {
+  background-color: #E9A0C9;
+  color: #191516;
+  font-weight: 600;
+  border-radius: 9999px;
+  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: 0 4px 16px -2px rgba(233, 160, 201, 0.4);
+}
+
+.btn-orchid:hover {
+  background-color: #DF8CB9;
+  transform: scale(1.02);
+  box-shadow: 0 6px 20px -2px rgba(233, 160, 201, 0.55);
+}
+
+.btn-outline-ink {
+  background-color: transparent;
+  color: #191516;
+  border: 1.5px solid #191516;
+  font-weight: 600;
+  border-radius: 9999px;
+  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btn-outline-ink:hover {
+  background-color: #191516;
+  color: #F5EBDD;
+  transform: scale(1.02);
+}
+
+/* Editorial Card & Surface */
+.card-editorial {
+  background-color: #FFFFFF;
+  border: 1px solid #E3D5C3;
+  border-radius: 20px;
+  box-shadow: 0 4px 20px -2px rgba(25, 21, 22, 0.05);
+  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.card-editorial:hover {
+  box-shadow: 0 8px 30px -4px rgba(25, 21, 22, 0.09);
+  border-color: #D3C3AF;
+  transform: translateY(-2px);
+}
+
+/* Subtle cream ambient gradients */
+.bg-cream-radial {
+  background: radial-gradient(circle at 50% 20%, rgba(233, 160, 201, 0.12) 0%, rgba(245, 235, 221, 0) 70%), #F5EBDD;
+}
+
+/* Infinite marquee utilities */
+@keyframes marqueeScroll {
+  0% { transform: translateX(0%); }
+  100% { transform: translateX(-50%); }
+}
+
+.animate-marquee {
+  display: flex;
+  width: max-content;
+  animation: marqueeScroll 28s linear infinite;
+}
+
+.animate-marquee:hover {
+  animation-play-state: paused;
+}
+
+/* Academic Micro-Interactions & Orchid Enhancements */
+.card-academic {
+  background-color: #FFFFFF;
+  border: 2px solid #191516;
+  border-radius: 24px;
+  box-shadow: 0 4px 18px -2px rgba(25, 21, 22, 0.06);
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.28s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.28s ease;
+}
+
+.card-academic:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 14px 34px -4px rgba(25, 21, 22, 0.12), 0 0 0 2px #E9A0C9;
+}
+
+@keyframes academicPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.04);
+    opacity: 0.9;
+  }
+}
+
+.animate-academic-pulse {
+  animation: academicPulse 3.5s ease-in-out infinite;
+}
+
+@keyframes orchidShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.shimmer-orchid {
+  background: linear-gradient(90deg, #E9A0C9 0%, #FFFFFF 50%, #E9A0C9 100%);
+  background-size: 200% 100%;
+  animation: orchidShimmer 4s infinite linear;
+}
+
+/* React Flow Cream / Ink Theme */
+.react-flow__pane {
+  background: #FAF4EA !important;
+}
+
+.react-flow__attribution {
+  display: none !important;
+}
