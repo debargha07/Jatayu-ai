@@ -131,8 +131,9 @@ function NewResearchContent() {
       // Start pipeline on backend
       await api.startResearch(project.id);
 
-      // Connect SSE events directly to backend stream
-      const sseBase = process.env.NEXT_PUBLIC_API_URL || `http://${window.location.hostname}:8000/api`;
+      // Connect SSE events directly to backend stream (or proxy in production)
+      const isLocal = typeof window !== "undefined" && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+      const sseBase = process.env.NEXT_PUBLIC_API_URL || (isLocal ? `http://${window.location.hostname}:8000/api` : "/api");
       const eventSource = new EventSource(`${sseBase}/projects/${project.id}/events`);
       eventSource.onmessage = (event) => {
         try {

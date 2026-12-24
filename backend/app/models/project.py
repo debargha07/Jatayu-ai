@@ -24,8 +24,8 @@ class ResearchProject(Base):
     total_papers_analyzed = Column(Integer, default=0)
     total_gaps_found = Column(Integer, default=0)
     total_opportunities_found = Column(Integer, default=0)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
     # Relationships
     user = relationship("User", back_populates="projects")
@@ -79,7 +79,7 @@ class SearchQuery(Base):
     generated_by = Column(String(100), default="planner_agent")
     synonyms_used = Column(JSON, default=list)
     results_count = Column(Integer, default=0)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     project = relationship("ResearchProject", back_populates="queries")
 
@@ -96,9 +96,9 @@ class ResearchTask(Base):
     total_items = Column(Integer, default=0)
     completed_items = Column(Integer, default=0)
     error_message = Column(Text, nullable=True)
-    started_at = Column(DateTime, nullable=True)
-    completed_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     project = relationship("ResearchProject", back_populates="tasks")
 
@@ -113,7 +113,7 @@ class AgentExecution(Base):
     details = Column(JSON, default=dict)
     status = Column(String(50), default="in_progress")
     execution_time_ms = Column(Integer, default=0)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     project = relationship("ResearchProject", back_populates="agent_executions")
 

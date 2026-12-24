@@ -12,7 +12,7 @@ class ResearchChat(Base):
     paper_id = Column(String(36), ForeignKey("papers.id", ondelete="CASCADE"), nullable=True, index=True)
     chat_scope = Column(String(50), default="project")  # project, paper, literature, gap
     title = Column(String(255), default="Research Discussion")
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     project = relationship("ResearchProject", back_populates="chats")
     paper = relationship("Paper")
@@ -26,7 +26,7 @@ class ChatMessage(Base):
     sender = Column(String(50), nullable=False)  # user, assistant
     content = Column(Text, nullable=False)
     sources_cited = Column(JSON, default=list)  # list of {paper_id, title, doi, section, excerpt}
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     chat = relationship("ResearchChat", back_populates="messages")
 

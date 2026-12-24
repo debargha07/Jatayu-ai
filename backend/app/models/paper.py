@@ -25,7 +25,7 @@ class Paper(Base):
     is_full_text_available = Column(Boolean, default=False)
     full_text_extracted = Column(Text, nullable=True)
     full_text_extraction_status = Column(String(50), default="pending")  # pending, extracted, abstract_only, failed
-    retrieved_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    retrieved_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     # Relationships
     authors = relationship("PaperAuthor", back_populates="paper", cascade="all, delete-orphan")
@@ -48,7 +48,7 @@ class ProjectPaper(Base):
     is_bookmarked = Column(Boolean, default=False)
     user_notes = Column(Text, nullable=True)
     status = Column(String(50), default="collected")  # collected, queued, analyzed, excluded
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     project = relationship("ResearchProject", back_populates="papers")
     paper = relationship("Paper", back_populates="projects")
@@ -115,7 +115,7 @@ class PaperAnalysis(Base):
     
     evidence_citations = Column(JSON, default=dict) # claim -> section/page reference
     confidence_score = Column(Float, default=0.85)
-    analyzed_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    analyzed_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     paper = relationship("Paper", back_populates="analysis")
 
@@ -129,7 +129,7 @@ class PaperChunk(Base):
     content = Column(Text, nullable=False)
     page_number = Column(Integer, nullable=True)
     token_count = Column(Integer, default=0)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     paper = relationship("Paper", back_populates="chunks")
     embeddings = relationship("PaperEmbedding", back_populates="chunk", cascade="all, delete-orphan")
@@ -141,7 +141,7 @@ class PaperEmbedding(Base):
     chunk_id = Column(String(36), ForeignKey("paper_chunks.id", ondelete="CASCADE"), nullable=False, index=True)
     model_name = Column(String(100), default="text-embedding-3-small")
     embedding_data = Column(JSON, nullable=False)  # Stored as JSON list of floats for portability, works with SQLite or pgvector
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     chunk = relationship("PaperChunk", back_populates="embeddings")
 
@@ -153,7 +153,7 @@ class SavedPaper(Base):
     paper_id = Column(String(36), ForeignKey("papers.id", ondelete="CASCADE"), nullable=False, index=True)
     collection_id = Column(String(36), ForeignKey("paper_collections.id", ondelete="SET NULL"), nullable=True)
     notes = Column(Text, nullable=True)
-    saved_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    saved_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     user = relationship("User", back_populates="saved_papers")
     paper = relationship("Paper", back_populates="saved_by")
@@ -166,7 +166,7 @@ class PaperCollection(Base):
     user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     name = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     user = relationship("User", back_populates="collections")
     papers = relationship("SavedPaper", back_populates="collection")

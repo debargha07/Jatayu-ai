@@ -40,7 +40,7 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     console.error(`API Error on ${endpoint}:`, err);
     if (err instanceof TypeError || err?.message === "Failed to fetch") {
       throw new Error(
-        "Unable to connect to the JATAYU backend server (port 8000). Please ensure the FastAPI backend is running."
+        "Unable to connect to the JATAYU backend API. Ensure the FastAPI server is running and BACKEND_INTERNAL_URL / NEXT_PUBLIC_API_URL is configured."
       );
     }
     throw err;

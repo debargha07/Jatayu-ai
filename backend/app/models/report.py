@@ -15,7 +15,7 @@ class GeneratedReport(Base):
     file_path = Column(String(1000), nullable=True)
     content_markdown = Column(Text, nullable=True)
     metadata_summary = Column(JSON, default=dict)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     project = relationship("ResearchProject", back_populates="reports")
 
@@ -28,7 +28,7 @@ class ActivityLog(Base):
     action_type = Column(String(100), nullable=False)
     description = Column(Text, nullable=False)
     details = Column(JSON, default=dict)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     user = relationship("User", back_populates="activity_logs")
 

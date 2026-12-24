@@ -12,7 +12,7 @@ class ResearchTheme(Base):
     name = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     paper_count = Column(Integer, default=0)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     project = relationship("ResearchProject", back_populates="themes")
 
@@ -37,7 +37,7 @@ class ResearchGap(Base):
     why_it_matters = Column(Text, nullable=True)
     research_impact = Column(String(50), default="high")  # transformative, high, moderate, niche
     confidence_level = Column(Float, default=0.85)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     project = relationship("ResearchProject", back_populates="gaps")
     evidence = relationship("GapEvidence", back_populates="gap", cascade="all, delete-orphan")
@@ -100,7 +100,7 @@ class ResearchOpportunity(Base):
     weak_hypothesis_warnings = Column(JSON, default=list)
     is_saved = Column(Boolean, default=False)
     is_rejected = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     project = relationship("ResearchProject", back_populates="opportunities")
     gap = relationship("ResearchGap", back_populates="opportunities")
@@ -136,8 +136,8 @@ class ResearchBlueprint(Base):
     #   "limitations": "...", "timeline": "...", "references": "..."
     # }
     mermaid_diagram = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
     project = relationship("ResearchProject", back_populates="blueprints")
     opportunity = relationship("ResearchOpportunity", back_populates="blueprints")
@@ -156,7 +156,7 @@ class LiteratureReview(Base):
     contradictory_findings = Column(JSON, default=list)
     references_list = Column(JSON, default=list)
     citation_style = Column(String(50), default="IEEE")  # IEEE, APA, BibTeX
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     project = relationship("ResearchProject", back_populates="literature_reviews")
     citations = relationship("Citation", back_populates="literature_review", cascade="all, delete-orphan")
