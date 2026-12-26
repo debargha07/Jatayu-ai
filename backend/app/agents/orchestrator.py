@@ -422,45 +422,91 @@ class MultiAgentOrchestrator:
                 validated_opps = result.get("opportunities", [])
                 context["opportunities"] = validated_opps
 
+                def _opp_list(val: Any) -> list:
+                    if val is None:
+                        return []
+                    if isinstance(val, list):
+                        return [str(x) for x in val if x is not None]
+                    return [str(val)]
+
+                def _opp_text(val: Any, default: str = "") -> str:
+                    if val is None:
+                        return default
+                    if isinstance(val, list):
+                        return "; ".join(str(x) for x in val if x is not None)
+                    if isinstance(val, dict):
+                        return json.dumps(val, ensure_ascii=False)
+                    return str(val)
+
+                def _opp_float(val: Any, default: float) -> float:
+                    try:
+                        return float(val) if val is not None else default
+                    except (TypeError, ValueError):
+                        return default
+
+                def _opp_int(val: Any, default: int) -> int:
+                    try:
+                        return int(val) if val is not None else default
+                    except (TypeError, ValueError):
+                        return default
+
                 for opp_dict in validated_opps:
+                    if not isinstance(opp_dict, dict):
+                        continue
                     opp = ResearchOpportunity(
                         project_id=project_id,
                         gap_id=opp_dict.get("gap_id"),
-                        title=opp_dict.get("title", "Research Opportunity"),
-                        research_problem=opp_dict.get("research_problem", ""),
-                        motivation=opp_dict.get("motivation", ""),
-                        novelty_hypothesis=opp_dict.get("novelty_hypothesis", ""),
-                        proposed_solution=opp_dict.get("proposed_solution", ""),
-                        suggested_methodology=opp_dict.get("suggested_methodology", ""),
-                        potential_model_architecture=opp_dict.get("potential_model_architecture"),
-                        suitable_datasets=opp_dict.get("suitable_datasets", []),
-                        required_tools=opp_dict.get("required_tools", []),
-                        experimental_design=opp_dict.get("experimental_design"),
-                        baselines_for_comparison=opp_dict.get("baselines_for_comparison", []),
-                        evaluation_metrics=opp_dict.get("evaluation_metrics", []),
-                        expected_contribution=opp_dict.get("expected_contribution"),
-                        implementation_level=opp_dict.get("implementation_level", "intermediate"),
-                        implementation_complexity=opp_dict.get("implementation_complexity", "moderate"),
-                        estimated_timeline_months=opp_dict.get("estimated_timeline_months", 6),
-                        resource_requirements=opp_dict.get("resource_requirements"),
-                        potential_risks=opp_dict.get("potential_risks", []),
-                        gap_strength_score=opp_dict.get("gap_strength_score", 0.8),
-                        novelty_score=opp_dict.get("novelty_score", 0.8),
-                        feasibility_score=opp_dict.get("feasibility_score", 0.8),
-                        significance_score=opp_dict.get("significance_score", 0.85),
-                        resource_compatibility_score=opp_dict.get("resource_compatibility_score", 0.8),
-                        overall_score=opp_dict.get("overall_score", 0.82),
-                        scoring_rationale=opp_dict.get("scoring_rationale"),
-                        novelty_status=opp_dict.get("novelty_status", "strongly_differentiated"),
-                        novelty_evidence=opp_dict.get("novelty_evidence"),
-                        prior_art_citations=opp_dict.get("prior_art_citations", []),
-                        weak_hypothesis_warnings=opp_dict.get("weak_hypothesis_warnings", [])
+                        title=_opp_text(opp_dict.get("title"), "Research Opportunity"),
+                        research_problem=_opp_text(opp_dict.get("research_problem")),
+                        motivation=_opp_text(opp_dict.get("motivation")),
+                        novelty_hypothesis=_opp_text(opp_dict.get("novelty_hypothesis")),
+                        proposed_solution=_opp_text(opp_dict.get("proposed_solution")),
+                        suggested_methodology=_opp_text(opp_dict.get("suggested_methodology")),
+                        potential_model_architecture=_opp_text(opp_dict.get("potential_model_architecture")) or None,
+                        suitable_datasets=_opp_list(opp_dict.get("suitable_datasets")),
+                        required_tools=_opp_list(opp_dict.get("required_tools")),
+                        experimental_design=_opp_text(opp_dict.get("experimental_design")) or None,
+                        baselines_for_comparison=_opp_list(opp_dict.get("baselines_for_comparison")),
+                        evaluation_metrics=_opp_list(opp_dict.get("evaluation_metrics")),
+                        expected_contribution=_opp_text(opp_dict.get("expected_contribution")) or None,
+                        implementation_level=_opp_text(opp_dict.get("implementation_level"), "intermediate"),
+                        implementation_complexity=_opp_text(opp_dict.get("implementation_complexity"), "moderate"),
+                        estimated_timeline_months=_opp_int(opp_dict.get("estimated_timeline_months"), 6),
+                        resource_requirements=_opp_text(opp_dict.get("resource_requirements")) or None,
+                        potential_risks=_opp_list(opp_dict.get("potential_risks")),
+                        gap_strength_score=_opp_float(opp_dict.get("gap_strength_score"), 0.8),
+                        novelty_score=_opp_float(opp_dict.get("novelty_score"), 0.8),
+                        feasibility_score=_opp_float(opp_dict.get("feasibility_score"), 0.8),
+                        significance_score=_opp_float(opp_dict.get("significance_score"), 0.85),
+                        resource_compatibility_score=_opp_float(opp_dict.get("resource_compatibility_score"), 0.8),
+                        overall_score=_opp_float(opp_dict.get("overall_score"), 0.82),
+                        scoring_rationale=_opp_text(opp_dict.get("scoring_rationale")) or None,
+                        novelty_status=_opp_text(opp_dict.get("novelty_status"), "strongly_differentiated"),
+                        novelty_evidence=_opp_text(opp_dict.get("novelty_evidence")) or None,
+                        prior_art_citations=_opp_list(opp_dict.get("prior_art_citations")),
+                        weak_hypothesis_warnings=_opp_list(opp_dict.get("weak_hypothesis_warnings"))
                     )
                     db.add(opp)
                     await db.flush()
                     opp_dict["id"] = opp.id
 
-                    # Create corresponding ResearchBlueprint
+                    def _safe_node(label: Optional[str], fallback: str) -> str:
+                        cleaned = "".join(ch if ch.isalnum() or ch in " -_+/:." else " " for ch in (label or fallback))
+                        cleaned = " ".join(cleaned.split())[:52]
+                        return cleaned or fallback
+
+                    ds_list = opp.suitable_datasets or []
+                    base_list = opp.baselines_for_comparison or []
+                    met_list = opp.evaluation_metrics or []
+                    tools_list = opp.required_tools or []
+                    risks_list = opp.potential_risks or []
+
+                    ds_label = _safe_node(", ".join(ds_list[:2]), f"{context.get('topic', 'Domain')} Corpus")
+                    meth_label = _safe_node(opp.suggested_methodology, "Proposed Methodology")
+                    arch_label = _safe_node(opp.potential_model_architecture, (opp.title or "Research Design")[:48])
+                    base_label = _safe_node(", ".join(base_list[:2]), "Literature Baselines")
+                    metr_label = _safe_node(", ".join(met_list[:2]), "Primary Evaluation Metrics")
+
                     blueprint = ResearchBlueprint(
                         project_id=project_id,
                         opportunity_id=opp.id,
@@ -473,17 +519,21 @@ class MultiAgentOrchestrator:
                             "proposed_solution": opp.proposed_solution,
                             "suggested_methodology": opp.suggested_methodology,
                             "architecture": opp.potential_model_architecture or "",
-                            "datasets": ", ".join(opp.suitable_datasets),
+                            "datasets": ", ".join(ds_list),
+                            "baselines": ", ".join(base_list),
+                            "evaluation_metrics": ", ".join(met_list),
+                            "required_tools": ", ".join(tools_list),
                             "experimental_design": opp.experimental_design or "",
+                            "timeline_and_resources": f"{opp.estimated_timeline_months or 6} months | {opp.resource_requirements or 'Configured workspace compute'}",
+                            "potential_risks": "; ".join(risks_list),
                             "expected_contributions": opp.expected_contribution or ""
                         },
                         mermaid_diagram=(
                             "flowchart TD\n"
-                            "  A[Raw Input Stream] --> B[Preprocessing & Artifact Removal]\n"
-                            "  B --> C[Feature Tokenizer / Graph Embedding]\n"
-                            f"  C --> D[{opp.potential_model_architecture or 'Proposed Model'}]\n"
-                            "  D --> E[Multi-Task Loss / Optimization]\n"
-                            "  E --> F[Empirical Evaluation vs Baselines]"
+                            f'  A["{ds_label}"] --> B["{meth_label}"]\n'
+                            f'  B --> C["{arch_label}"]\n'
+                            f'  C --> D["Compare vs: {base_label}"]\n'
+                            f'  D --> E["Evaluate: {metr_label}"]'
                         )
                     )
                     db.add(blueprint)

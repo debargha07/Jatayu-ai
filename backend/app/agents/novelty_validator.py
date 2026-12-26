@@ -12,8 +12,8 @@ class NoveltyValidationAgent(BaseAgent):
         self.llm = LLMService()
 
     async def execute(self, project_id: str, context: Dict[str, Any]) -> Dict[str, Any]:
-        opportunities = context.get("opportunities", [])
-        papers = context.get("papers", [])
+        opportunities = context.get("opportunities") or []
+        papers = context.get("papers") or []
 
         # Gather titles and methodologies of existing literature
         existing_corpus = [
@@ -49,11 +49,13 @@ class NoveltyValidationAgent(BaseAgent):
             """
 
             val = await self.llm.generate_json(system_prompt, user_prompt)
+            if not isinstance(val, dict):
+                val = {}
 
-            opp["novelty_status"] = val.get("novelty_status", "strongly_differentiated")
-            opp["novelty_evidence"] = val.get("novelty_evidence", "Strongly differentiated based on retrieved literature.")
-            opp["prior_art_citations"] = val.get("prior_art_citations", [])
-            opp["weak_hypothesis_warnings"] = val.get("weak_hypothesis_warnings", [])
+            opp["novelty_status"] = val.get("novelty_status") or "strongly_differentiated"
+            opp["novelty_evidence"] = val.get("novelty_evidence") or "Strongly differentiated based on retrieved literature."
+            opp["prior_art_citations"] = val.get("prior_art_citations") if isinstance(val.get("prior_art_citations"), list) else []
+            opp["weak_hypothesis_warnings"] = val.get("weak_hypothesis_warnings") if isinstance(val.get("weak_hypothesis_warnings"), list) else []
 
             validated_opportunities.append(opp)
 

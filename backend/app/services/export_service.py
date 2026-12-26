@@ -121,8 +121,9 @@ class ExportService:
         if papers:
             elements.append(Paragraph("5. Literature References", h2_style))
             for i, paper in enumerate(papers[:20], 1):
-                authors_str = ", ".join([a.get("name", "") for a in paper.get("authors", [])[:3]])
-                if len(paper.get("authors", [])) > 3:
+                authors_raw = paper.get("authors") or []
+                authors_str = ", ".join([a.get("name", "") if isinstance(a, dict) else str(a) for a in authors_raw[:3]])
+                if len(authors_raw) > 3:
                     authors_str += " et al."
                 ref_line = f"[{i}] {authors_str} \"{paper.get('title')}\", <i>{paper.get('venue') or 'Journal/Conference'}</i>, {paper.get('publication_year')}. DOI: {paper.get('doi') or 'N/A'}"
                 elements.append(Paragraph(ref_line, body_style))
@@ -156,28 +157,31 @@ class ExportService:
 
         # Research Gaps
         doc.add_heading("3. Evidence-Backed Research Gaps", level=1)
-        for i, gap in enumerate(report_data.get("gaps", []), 1):
-            doc.add_heading(f"3.{i} {gap.get('title')}", level=2)
+        for i, gap in enumerate(report_data.get("gaps") or [], 1):
+            doc.add_heading(f"3.{i} {gap.get('title') or 'Research Gap'}", level=2)
             p = doc.add_paragraph()
-            p.add_run(f"Category: {gap.get('category')} | Impact: {gap.get('research_impact')} | Confidence: {int(gap.get('confidence_level', 0.85)*100)}%\n").italic = True
+            conf_pct = int(float(gap.get('confidence_level') or 0.85) * 100)
+            p.add_run(f"Category: {gap.get('category')} | Impact: {gap.get('research_impact')} | Confidence: {conf_pct}%\n").italic = True
             p.add_run(f"Description: {gap.get('description')}\n")
             p.add_run(f"Evidence from Literature: {gap.get('evidence_from_limitations')}\n")
 
         # Opportunities
         doc.add_heading("4. Actionable Research Opportunities", level=1)
-        for i, opp in enumerate(report_data.get("opportunities", []), 1):
-            doc.add_heading(f"4.{i} {opp.get('title')}", level=2)
+        for i, opp in enumerate(report_data.get("opportunities") or [], 1):
+            doc.add_heading(f"4.{i} {opp.get('title') or 'Research Opportunity'}", level=2)
             p = doc.add_paragraph()
-            p.add_run(f"Tier: {opp.get('implementation_level', 'Intermediate')} | Complexity: {opp.get('implementation_complexity')} | Feasibility: {int(opp.get('feasibility_score', 0.8)*100)}%\n").italic = True
+            feas_pct = int(float(opp.get('feasibility_score') or 0.8) * 100)
+            p.add_run(f"Tier: {opp.get('implementation_level') or 'Intermediate'} | Complexity: {opp.get('implementation_complexity')} | Feasibility: {feas_pct}%\n").italic = True
             p.add_run(f"Problem: {opp.get('research_problem')}\n")
             p.add_run(f"Novelty Hypothesis: {opp.get('novelty_hypothesis')}\n")
             p.add_run(f"Suggested Methodology: {opp.get('suggested_methodology')}\n")
-            p.add_run(f"Estimated Timeline: {opp.get('estimated_timeline_months', 6)} months\n")
+            p.add_run(f"Estimated Timeline: {opp.get('estimated_timeline_months') or 6} months\n")
 
         # References
         doc.add_heading("5. References", level=1)
-        for i, paper in enumerate(report_data.get("papers", [])[:30], 1):
-            authors_str = ", ".join([a.get("name", "") for a in paper.get("authors", [])[:3]])
+        for i, paper in enumerate((report_data.get("papers") or [])[:30], 1):
+            authors_raw = paper.get("authors") or []
+            authors_str = ", ".join([a.get("name", "") if isinstance(a, dict) else str(a) for a in authors_raw[:3]])
             doc.add_paragraph(f"[{i}] {authors_str}, \"{paper.get('title')}\", {paper.get('venue') or 'Journal'}, {paper.get('publication_year')}. DOI: {paper.get('doi') or 'N/A'}")
 
         doc.save(output_path)
@@ -187,12 +191,13 @@ class ExportService:
         """Export papers as formatted BibTeX entries."""
         bibtex_entries = []
         for i, paper in enumerate(papers, 1):
-            authors = paper.get("authors", [])
-            first_author = authors[0].get("name", "Unknown").split()[-1] if authors else "Author"
+            authors = paper.get("authors") or []
+            first_name = (authors[0].get("name", "Unknown") if isinstance(authors[0], dict) else str(authors[0])) if authors else "Author"
+            first_author = first_name.split()[-1] if first_name.strip() else "Author"
             year = paper.get("publication_year") or "2024"
             key = f"{first_author.lower()}{year}_{i}"
             
-            author_names = " and ".join([a.get("name", "") for a in authors]) if authors else "Unknown"
+            author_names = " and ".join([a.get("name", "") if isinstance(a, dict) else str(a) for a in authors]) if authors else "Unknown"
             title = paper.get("title", "").replace("{", "").replace("}", "")
             venue = paper.get("venue") or "Scholarly Publication"
             doi = paper.get("doi") or ""
@@ -220,11 +225,15 @@ class ExportService:
         ])
 
         for p in papers:
-            authors = ", ".join([a.get("name", "") for a in p.get("authors", [])[:3]])
+            authors_raw = p.get("authors") or []
+            authors = ", ".join([a.get("name", "") if isinstance(a, dict) else str(a) for a in authors_raw[:3]])
             analysis = p.get("analysis") or {}
-            metrics = ", ".join(analysis.get("evaluation_metrics", [])) if isinstance(analysis.get("evaluation_metrics"), list) else ""
-            limitations = " | ".join(analysis.get("limitations", [])) if isinstance(analysis.get("limitations"), list) else ""
-            future_work = " | ".join(analysis.get("future_work", [])) if isinstance(analysis.get("future_work"), list) else ""
+            metrics_raw = analysis.get("evaluation_metrics") or []
+            limits_raw = analysis.get("limitations") or []
+            future_raw = analysis.get("future_work") or []
+            metrics = ", ".join(str(x) for x in metrics_raw if x is not None) if isinstance(metrics_raw, list) else str(metrics_raw)
+            limitations = " | ".join(str(x) for x in limits_raw if x is not None) if isinstance(limits_raw, list) else str(limits_raw)
+            future_work = " | ".join(str(x) for x in future_raw if x is not None) if isinstance(future_raw, list) else str(future_raw)
 
             writer.writerow([
                 p.get("title", ""),

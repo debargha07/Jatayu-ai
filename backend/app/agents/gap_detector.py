@@ -16,17 +16,31 @@ class ResearchGapDetectorAgent(BaseAgent):
         topic = context.get("topic", "")
         comparison_matrix = context.get("comparison_matrix", [])
 
+        def _to_str_list(val: Any) -> List[str]:
+            if val is None:
+                return []
+            if isinstance(val, list):
+                return [str(x) for x in val if x is not None and str(x).strip()]
+            s = str(val).strip()
+            return [s] if s else []
+
         # Compile evidence context from papers
         evidence_snippets = []
         for p in papers[:12]:
-            title = p.get("title", "")
+            title = p.get("title") or "Untitled Paper"
             analysis = p.get("analysis") or {}
-            limits = analysis.get("limitations", [])
-            future = analysis.get("future_work", [])
+            method = analysis.get("research_methodology") or analysis.get("proposed_model") or ""
+            dataset = analysis.get("dataset") or ""
+            metrics = _to_str_list(analysis.get("evaluation_metrics"))
+            limits = _to_str_list(analysis.get("limitations"))
+            future = _to_str_list(analysis.get("future_work"))
             evidence_snippets.append(
-                f"Paper: \"{title}\"\n"
-                f"Limitations: {'; '.join(limits)}\n"
-                f"Future Directions: {'; '.join(future)}\n"
+                f'Paper: "{title}"\n'
+                f'Methodology: {str(method)[:220]}\n'
+                f'Dataset: {str(dataset)[:180]}\n'
+                f'Metrics: {", ".join(metrics[:5])[:180]}\n'
+                f'Limitations: {"; ".join(limits)}\n'
+                f'Future Directions: {"; ".join(future)}\n'
             )
 
         system_prompt = (
@@ -61,20 +75,28 @@ class ResearchGapDetectorAgent(BaseAgent):
         """
 
         result = await self.llm.generate_json(system_prompt, user_prompt)
-        raw_gaps = result.get("gaps", [])
+        raw_gaps = (result.get("gaps") if isinstance(result, dict) else None) or []
 
         # Link supporting papers to gaps
         final_gaps = []
         for g in raw_gaps:
+            if not isinstance(g, dict):
+                continue
             paper_links = []
-            for idx in g.get("supporting_paper_indices", []):
-                if 0 <= idx < len(papers):
-                    paper_links.append({
-                        "paper_id": papers[idx].get("id") or str(idx),
-                        "paper_title": papers[idx].get("title"),
-                        "doi": papers[idx].get("doi"),
-                        "evidence_type": "limitation" if g.get("gap_nature") == "explicit_limitation" else "methodology_omission"
-                    })
+            raw_indices = g.get("supporting_paper_indices")
+            if isinstance(raw_indices, list):
+                for idx in raw_indices:
+                    try:
+                        idx_int = int(idx)
+                    except (TypeError, ValueError):
+                        continue
+                    if 0 <= idx_int < len(papers):
+                        paper_links.append({
+                            "paper_id": papers[idx_int].get("id") or str(idx_int),
+                            "paper_title": papers[idx_int].get("title"),
+                            "doi": papers[idx_int].get("doi"),
+                            "evidence_type": "limitation" if g.get("gap_nature") == "explicit_limitation" else "methodology_omission"
+                        })
             if not paper_links and papers:
                 # Attach the first 2 most relevant papers
                 for p in papers[:2]:
