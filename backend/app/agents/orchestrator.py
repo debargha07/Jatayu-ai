@@ -287,23 +287,47 @@ class MultiAgentOrchestrator:
                 context["papers"] = analyzed_papers
                 context["papers_analyzed_count"] = len(analyzed_papers)
 
+                def _unwrap_item(val: Any) -> str:
+                    if val is None:
+                        return ""
+                    if isinstance(val, dict):
+                        main = val.get("value") or val.get("description") or val.get("text") or val.get("summary") or val.get("finding") or ""
+                        ev = val.get("evidence") or val.get("citation") or ""
+                        if main and ev and str(ev).strip().lower() not in {"none", "n/a", ""}:
+                            return f"{main} ({ev})"
+                        if main:
+                            return str(main)
+                        return "; ".join(f"{k}: {v}" for k, v in val.items() if v is not None)
+                    return str(val)
+
                 def _as_text(val: Any, default: Any = None) -> Any:
                     if val is None:
                         return default
                     if isinstance(val, str):
                         return val
                     if isinstance(val, list):
-                        return "; ".join(str(x) for x in val)
+                        parts = [_unwrap_item(x) for x in val if x is not None]
+                        return "; ".join(p for p in parts if p) or default
                     if isinstance(val, dict):
-                        return json.dumps(val, ensure_ascii=False)
+                        unwrapped = _unwrap_item(val)
+                        return unwrapped or default
                     return str(val)
 
                 def _as_list(val: Any) -> list:
                     if val is None:
                         return []
                     if isinstance(val, list):
-                        return val
-                    return [str(val)]
+                        out = []
+                        for x in val:
+                            s = _unwrap_item(x).strip()
+                            if s:
+                                out.append(s)
+                        return out
+                    if isinstance(val, dict):
+                        s = _unwrap_item(val).strip()
+                        return [s] if s else []
+                    s = str(val).strip()
+                    return [s] if s else []
 
                 for p_dict in analyzed_papers:
                     p_id = p_dict.get("id")

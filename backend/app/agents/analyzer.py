@@ -17,17 +17,17 @@ class IndividualPaperAnalyzerAgent(BaseAgent):
         analyzed_papers = []
 
         system_prompt = (
-            "You are the JATAYU Paper Analysis Agent. Analyze the academic paper provided. "
-            "Extract 17 exact scientific dimensions: research_problem, research_objectives, "
-            "research_motivation, research_hypothesis, research_methodology, proposed_model, "
-            "dataset, sample_size, experimental_setup, evaluation_metrics, major_findings, "
-            "performance_results, limitations, future_work, claimed_contributions, "
-            "research_assumptions, reproducibility_info. "
-            "Provide evidence citations with section or page references. "
-            "Do not fabricate. Return clean JSON."
+            "You are the JATAYU Paper Analysis Agent. Analyze the academic paper provided and return flat JSON. "
+            "Include these 17 keys directly at the top level of the JSON object: "
+            "research_problem, research_objectives, research_motivation, research_hypothesis, "
+            "research_methodology, proposed_model, dataset, sample_size, experimental_setup, reproducibility_info "
+            "(each MUST be a plain concise string, NEVER an object with dimension/value keys), "
+            "evaluation_metrics, major_findings, limitations, future_work, claimed_contributions, research_assumptions "
+            "(each MUST be a JSON array of plain concise strings), and performance_results (a JSON object). "
+            "Also include evidence_citations (JSON object). Never fabricate claims or metrics not supported by the text."
         )
 
-        sem = asyncio.Semaphore(5)
+        sem = asyncio.Semaphore(2)
 
         async def _analyze_one(p: Dict[str, Any]) -> Dict[str, Any]:
             title = p.get("title", "")

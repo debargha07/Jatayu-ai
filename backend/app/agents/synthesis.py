@@ -21,17 +21,24 @@ class CrossPaperSynthesisAgent(BaseAgent):
         limitations_summary = []
         comparison_matrix = []
 
+        def _unwrap_val(val: Any) -> str:
+            if val is None:
+                return ""
+            if isinstance(val, dict):
+                return str(val.get("value") or val.get("description") or val.get("text") or val.get("summary") or "")
+            if isinstance(val, list):
+                return ", ".join(_unwrap_val(x) for x in val if x is not None)
+            return str(val)
+
         for p in papers:
             title = p.get("title", "")
             analysis = p.get("analysis") or {}
-            raw_method = analysis.get("research_methodology") or analysis.get("proposed_model") or "Unspecified in available text"
-            method = ", ".join(str(x) for x in raw_method) if isinstance(raw_method, list) else str(raw_method)
-            raw_dataset = analysis.get("dataset") or "Unspecified in available text"
-            dataset = ", ".join(str(x) for x in raw_dataset) if isinstance(raw_dataset, list) else str(raw_dataset)
+            method = _unwrap_val(analysis.get("research_methodology") or analysis.get("proposed_model")) or "Unspecified in available text"
+            dataset = _unwrap_val(analysis.get("dataset")) or "Unspecified in available text"
             raw_metrics = analysis.get("evaluation_metrics") or ["Domain-specific metrics"]
-            metrics = [str(m) for m in raw_metrics] if isinstance(raw_metrics, list) else [str(raw_metrics)]
+            metrics = [_unwrap_val(m) for m in raw_metrics if m is not None] if isinstance(raw_metrics, list) else [_unwrap_val(raw_metrics)]
             raw_limits = analysis.get("limitations") or []
-            limitations = [str(l) for l in raw_limits] if isinstance(raw_limits, list) else [str(raw_limits)]
+            limitations = [_unwrap_val(l) for l in raw_limits if l is not None] if isinstance(raw_limits, list) else [_unwrap_val(raw_limits)]
 
             methods_summary.append(method[:180])
             datasets_summary.append(dataset[:180])

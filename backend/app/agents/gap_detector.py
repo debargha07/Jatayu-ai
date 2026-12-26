@@ -16,28 +16,44 @@ class ResearchGapDetectorAgent(BaseAgent):
         topic = context.get("topic", "")
         comparison_matrix = context.get("comparison_matrix", [])
 
+        def _unwrap(val: Any) -> str:
+            if val is None:
+                return ""
+            if isinstance(val, dict):
+                main = val.get("value") or val.get("description") or val.get("text") or val.get("summary") or ""
+                ev = val.get("evidence") or val.get("citation") or ""
+                if main and ev and str(ev).strip().lower() not in {"none", "n/a", ""}:
+                    return f"{main} ({ev})"
+                if main:
+                    return str(main)
+                return "; ".join(f"{k}: {v}" for k, v in val.items() if v is not None)
+            return str(val)
+
         def _to_str_list(val: Any) -> List[str]:
             if val is None:
                 return []
-            if isinstance(val, list):
-                return [str(x) for x in val if x is not None and str(x).strip()]
-            s = str(val).strip()
-            return [s] if s else []
+            items = val if isinstance(val, list) else [val]
+            out: List[str] = []
+            for x in items:
+                s = _unwrap(x).strip()
+                if s:
+                    out.append(s)
+            return out
 
         # Compile evidence context from papers
         evidence_snippets = []
         for p in papers[:12]:
             title = p.get("title") or "Untitled Paper"
             analysis = p.get("analysis") or {}
-            method = analysis.get("research_methodology") or analysis.get("proposed_model") or ""
-            dataset = analysis.get("dataset") or ""
+            method = _unwrap(analysis.get("research_methodology") or analysis.get("proposed_model") or "")
+            dataset = _unwrap(analysis.get("dataset") or "")
             metrics = _to_str_list(analysis.get("evaluation_metrics"))
             limits = _to_str_list(analysis.get("limitations"))
             future = _to_str_list(analysis.get("future_work"))
             evidence_snippets.append(
                 f'Paper: "{title}"\n'
-                f'Methodology: {str(method)[:220]}\n'
-                f'Dataset: {str(dataset)[:180]}\n'
+                f'Methodology: {method[:220]}\n'
+                f'Dataset: {dataset[:180]}\n'
                 f'Metrics: {", ".join(metrics[:5])[:180]}\n'
                 f'Limitations: {"; ".join(limits)}\n'
                 f'Future Directions: {"; ".join(future)}\n'

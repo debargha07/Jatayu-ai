@@ -28,22 +28,34 @@ class ResearchOpportunityGeneratorAgent(BaseAgent):
             for g in gaps[:4] if isinstance(g, dict)
         ])
 
+        def _unwrap_val(val: Any) -> str:
+            if val is None:
+                return ""
+            if isinstance(val, dict):
+                return str(val.get("value") or val.get("description") or val.get("text") or val.get("summary") or "")
+            if isinstance(val, list):
+                return ", ".join(_unwrap_val(x) for x in val if x is not None)
+            return str(val)
+
         methods, datasets, metrics, titles = [], [], [], []
         for p in papers[:8]:
             if p.get("title"):
                 titles.append(str(p.get("title"))[:100])
             an = p.get("analysis") or {}
-            m = an.get("proposed_model") or an.get("research_methodology")
-            if m and "unspecified" not in str(m).lower():
-                methods.append(str(m)[:120])
-            d = an.get("dataset")
-            if d and "not explicitly" not in str(d).lower() and "unspecified" not in str(d).lower():
-                datasets.append(str(d)[:120])
+            m = _unwrap_val(an.get("proposed_model") or an.get("research_methodology"))
+            if m and "unspecified" not in m.lower():
+                methods.append(m[:120])
+            d = _unwrap_val(an.get("dataset"))
+            if d and "not explicitly" not in d.lower() and "unspecified" not in d.lower():
+                datasets.append(d[:120])
             raw_metrics = an.get("evaluation_metrics") or []
             if isinstance(raw_metrics, list):
                 for mt in raw_metrics:
-                    if mt and "Task-specific" not in str(mt):
-                        metrics.append(str(mt))
+                    s_mt = _unwrap_val(mt)
+                    if s_mt and "Task-specific" not in s_mt:
+                        metrics.append(s_mt)
+            elif raw_metrics:
+                metrics.append(_unwrap_val(raw_metrics))
 
         corpus_methods = "; ".join(list(dict.fromkeys(methods))[:6]) or "Extracted study approaches"
         corpus_datasets = "; ".join(list(dict.fromkeys(datasets))[:5]) or "Study benchmarks from corpus"

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 import logging
@@ -26,6 +27,7 @@ _STOPWORDS = {
     "what", "who", "how", "why", "all", "each", "both", "few", "many", "several",
     "other", "high", "low", "large", "small", "effective", "efficient", "robust",
     "improve", "improved", "improving", "address", "investigate", "present", "propose",
+    "long-term", "short-term", "multi-scale", "real-time", "high-level", "low-cost",
 }
 
 _BIOMEDICAL_HINTS = {
@@ -156,7 +158,7 @@ class LLMService:
         key = (self.gemini_key or "").strip()
         model = (settings.GEMINI_MODEL or "gemini-3.5-flash-lite").strip()
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=45.0) as client:
             # 1. Try Gemini Developer / Interactions API (supports both `AIza...` and 2026 `AQ.` AI Studio auth keys)
             interactions_url = "https://generativelanguage.googleapis.com/v1beta/interactions"
             headers = {
@@ -173,26 +175,35 @@ class LLMService:
                 }
                 if response_json:
                     payload["response_format"] = {"type": "text", "mime_type": "application/json"}
-                try:
-                    resp = await client.post(interactions_url, headers=headers, json=payload)
-                    if resp.status_code == 400 and response_json and "response_format" in payload:
-                        payload.pop("response_format", None)
+                for attempt in range(3):
+                    try:
                         resp = await client.post(interactions_url, headers=headers, json=payload)
-                    if resp.status_code == 200:
-                        text = self._extract_gemini_text(resp.json())
-                        if text:
-                            return self._clean_json(text) if response_json else text
-                    if resp.status_code in (400, 404) and candidate_model != "gemini-3.5-flash-lite" and "no longer available" in resp.text.lower():
-                        logger.warning(f"Model {candidate_model} unavailable ({resp.status_code}); retrying with gemini-3.5-flash-lite.")
-                        continue
-                    if resp.status_code in (401, 403) and key.startswith("AQ."):
-                        try_vertex_fallback = True
-                        break
-                    logger.warning(f"Gemini Interactions API returned status {resp.status_code}: {resp.text[:300]}")
+                        if resp.status_code == 400 and response_json and "response_format" in payload:
+                            payload.pop("response_format", None)
+                            resp = await client.post(interactions_url, headers=headers, json=payload)
+                        if resp.status_code == 429 and attempt < 2:
+                            await asyncio.sleep(2.5 * (attempt + 1))
+                            continue
+                        if resp.status_code == 200:
+                            text = self._extract_gemini_text(resp.json())
+                            if text:
+                                return self._clean_json(text) if response_json else text
+                        if resp.status_code in (400, 404) and candidate_model != "gemini-3.5-flash-lite" and "no longer available" in resp.text.lower():
+                            logger.warning(f"Model {candidate_model} unavailable ({resp.status_code}); retrying with gemini-3.5-flash-lite.")
+                            break
+                        if resp.status_code in (401, 403) and key.startswith("AQ."):
+                            try_vertex_fallback = True
+                            break
+                        logger.warning(f"Gemini Interactions API returned status {resp.status_code}: {resp.text[:300]}")
+                        return None
+                    except Exception as e:
+                        if attempt < 2:
+                            await asyncio.sleep(1.5)
+                            continue
+                        logger.warning(f"Gemini Interactions request failed: {e}. Falling back.")
+                        return None
+                if try_vertex_fallback:
                     break
-                except Exception as e:
-                    logger.warning(f"Gemini Interactions request failed: {e}. Falling back.")
-                    return None
 
             # 2. Optional Vertex AI Express Mode fallback for GCP-issued `AQ.` keys
             if try_vertex_fallback and key.startswith("AQ."):
@@ -283,13 +294,41 @@ class LLMService:
         escaped_label = re.escape(label)
         if stop_labels:
             stop_pattern = "|".join(re.escape(lbl) for lbl in stop_labels)
-            pattern = rf"(?im)^\s*{escaped_label}\s*:\s*(.*?)(?=^\s*(?:{stop_pattern})\s*:|\Z)"
+            pattern = rf"(?im)^\s*{escaped_label}\s*:\s*(.*?)(?=^\s*(?:{stop_pattern})(?:\s*:|\b)|\Z)"
         else:
             pattern = rf"(?im)^\s*{escaped_label}\s*:\s*(.*)$"
         match = re.search(pattern, prompt, flags=re.DOTALL | re.MULTILINE)
         if not match:
             return ""
         return re.sub(r"\s+", " ", match.group(1)).strip()
+
+    @staticmethod
+    def _short_clause(text: str, max_len: int = 68) -> str:
+        """Trim a sentence cleanly at a word boundary without ellipsis noise."""
+        clean = re.sub(r"\s+", " ", (text or "")).strip().rstrip(".,;:")
+        if len(clean) <= max_len:
+            return clean
+        cut = clean[:max_len].rsplit(" ", 1)[0]
+        return cut or clean[:max_len]
+
+    @classmethod
+    def _clean_entity_phrase(cls, text: str, max_len: int = 44) -> str:
+        """Strip leading sentence boilerplate to leave a crisp method/concept noun phrase."""
+        clean = re.sub(r"\s+", " ", (text or "")).strip()
+        clean = re.sub(
+            r"^(?:we\s+(?:investigate|propose|present|introduce|develop|evaluate|examine|study|apply|use)\s+"
+            r"|this\s+(?:paper|study|work)\s+(?:investigates|proposes|presents|introduces|evaluates)\s+"
+            r"|field\s+measurements\s+across\s+\d+\s+"
+            r"|using\s+|evaluated\s+on\s+|based\s+on\s+)",
+            "",
+            clean,
+            flags=re.IGNORECASE,
+        )
+        clean = re.sub(r"^(?:a|an|the)\s+", "", clean, flags=re.IGNORECASE)
+        clean = re.sub(r"\s+(?:across|over|on)\s+\d+.*$", "", clean, flags=re.IGNORECASE)
+        clean = re.sub(r"\s+(?:Framework|System|Method)\s*$", "", clean, flags=re.IGNORECASE)
+        clean = re.sub(r"\s+(?:using|with|for|in|on|of|and|or)\s*$", "", clean, flags=re.IGNORECASE)
+        return cls._short_clause(clean.strip(" ,.;:"), max_len=max_len)
 
     @staticmethod
     def _split_sentences(text: str) -> List[str]:
@@ -382,49 +421,67 @@ class LLMService:
             keywords = [k.strip() for k in kw_raw.split(",") if k.strip()]
 
         core_topic = topic or question or domain or "Scientific Literature Discovery"
-        terms = self._extract_key_terms(f"{topic} {domain} {question} {' '.join(keywords)}", max_terms=6)
-        focus_phrase = " ".join(keywords[:3] if keywords else terms[:3]).strip() or core_topic
+        q_terms = self._extract_key_terms(question, max_terms=6)
+        t_terms = self._extract_key_terms(f"{topic} {domain}", max_terms=6)
+        all_concepts = list(dict.fromkeys(keywords + q_terms + t_terms))
+
+        focus_a = " ".join(all_concepts[:2]) or core_topic
+        focus_b = " ".join(all_concepts[2:4]) or (q_terms[0] if q_terms else core_topic)
+        focus_c = " ".join(all_concepts[1:3]) or focus_a
 
         combined_low = f"{core_topic} {domain} {question}".lower()
         is_biomedical = any(h in combined_low for h in _BIOMEDICAL_HINTS)
 
         queries = [
             {"query": core_topic, "type": "broad", "target_source": "all"},
-            {"query": f"{core_topic} systematic review survey", "type": "broad", "target_source": "openalex"},
-            {"query": f"{core_topic} {focus_phrase}".strip(), "type": "focused", "target_source": "arxiv"},
-            {"query": f"{core_topic} benchmark dataset evaluation", "type": "methodology", "target_source": "crossref"},
-            {"query": f"{core_topic} limitations challenges open problems", "type": "gap_exploration", "target_source": "all"},
+            {"query": f"{core_topic} {focus_a}".strip() if focus_a.lower() not in core_topic.lower() else f"{core_topic} mechanisms analysis", "type": "focused", "target_source": "openalex"},
+            {"query": f"{core_topic} {focus_b}".strip() if focus_b.lower() not in core_topic.lower() else f"{core_topic} empirical comparison", "type": "methodology", "target_source": "arxiv"},
         ]
+        if question and len(q_terms) >= 2:
+            queries.append({
+                "query": f"{core_topic} {' '.join(q_terms[:3])}",
+                "type": "gap_exploration",
+                "target_source": "crossref",
+            })
+        else:
+            queries.append({
+                "query": f"{core_topic} {focus_c} challenges",
+                "type": "gap_exploration",
+                "target_source": "crossref",
+            })
+
         if domain and domain.lower() not in core_topic.lower():
             queries.append({
-                "query": f"{domain} {core_topic}",
+                "query": f"{domain} {focus_a}".strip(),
                 "type": "focused",
                 "target_source": "pubmed" if is_biomedical else "openalex",
             })
         elif is_biomedical:
             queries.append({
-                "query": f"{core_topic} clinical validation",
+                "query": f"{core_topic} clinical translational study",
                 "type": "focused",
                 "target_source": "pubmed",
             })
 
+        subdomains = [d for d in [
+            domain if domain else None,
+            f"{focus_a} in {core_topic}" if focus_a != core_topic else None,
+            f"{focus_b} & Comparative Mechanisms" if focus_b != core_topic else f"Applied Validation in {core_topic}",
+        ] if d]
+
         return {
-            "domain": domain or f"{core_topic} Research",
-            "subdomains": [
-                domain or f"Foundations of {core_topic}",
-                f"Methodology & Modeling in {core_topic}",
-                f"Empirical Benchmarking & Validation for {core_topic}",
-            ],
-            "core_concepts": list(dict.fromkeys([core_topic] + keywords + terms))[:8],
+            "domain": domain or f"{core_topic}",
+            "subdomains": list(dict.fromkeys(subdomains))[:4],
+            "core_concepts": list(dict.fromkeys([core_topic] + all_concepts))[:8],
             "search_queries": queries,
             "inclusion_criteria": [
-                f"Studies directly investigating {core_topic}",
+                f"Directly investigates {core_topic}" + (f" or {focus_a}" if focus_a != core_topic else ""),
                 "Peer-reviewed journal articles, conference proceedings, or indexed scholarly preprints",
-                "Publications presenting verifiable methodology, empirical benchmarks, or systematic synthesis",
+                "Reports concrete methodology, empirical/experimental data, or analytical synthesis",
             ],
             "exclusion_criteria": [
                 "Records missing verifiable abstract or scholarly provenance metadata",
-                "Off-topic publications sharing only superficial keyword overlap",
+                "Off-topic publications sharing only superficial terminology",
             ],
         }
 
@@ -646,19 +703,25 @@ class LLMService:
             ),
         }
 
-    def _parse_gap_evidence_blocks(self, user_prompt: str) -> List[Dict[str, str]]:
+    def _parse_gap_evidence_blocks(self, user_prompt: str) -> List[Dict[str, Any]]:
         """Parse paper evidence blocks constructed by ResearchGapDetectorAgent."""
         pattern = re.compile(
-            r'Paper:\s*"(?P<title>[^"]+)"\s*\n'
-            r'Limitations:\s*(?P<limits>[^\n]*)\n'
-            r'Future Directions:\s*(?P<future>[^\n]*)',
+            r'Paper:[ \t]*"(?P<title>[^"]+)"[ \t]*\n'
+            r'(?:Methodology:[ \t]*(?P<method>[^\n]*)\n)?'
+            r'(?:Dataset:[ \t]*(?P<dataset>[^\n]*)\n)?'
+            r'(?:Metrics:[ \t]*(?P<metrics>[^\n]*)\n)?'
+            r'Limitations:[ \t]*(?P<limits>[^\n]*)\n'
+            r'Future Directions:[ \t]*(?P<future>[^\n]*)',
             re.MULTILINE,
         )
-        blocks: List[Dict[str, str]] = []
+        blocks: List[Dict[str, Any]] = []
         for idx, m in enumerate(pattern.finditer(user_prompt)):
             blocks.append({
                 "index": idx,
                 "title": m.group("title").strip(),
+                "method": (m.group("method") or "").strip(),
+                "dataset": (m.group("dataset") or "").strip(),
+                "metrics": (m.group("metrics") or "").strip(),
                 "limitations": m.group("limits").strip(),
                 "future": m.group("future").strip(),
             })
@@ -679,93 +742,106 @@ class LLMService:
                 return f"retrieved {topic} corpus"
             return "; ".join(f'"{blocks[i]["title"][:75]}"' for i in indices)
 
-        def _cite_limits(indices: List[int], fallback: str) -> str:
-            snippets = [blocks[i]["limitations"] for i in indices if blocks[i].get("limitations")]
-            snippets = [s for s in snippets if s and "not fully specified" not in s.lower()]
-            return "; ".join(snippets[:2]) if snippets else fallback
+        def _valid_vals(key: str) -> List[str]:
+            skip = (
+                "not fully specified", "not explicitly", "not reported", "not mentioned",
+                "none specified", "unspecified", "methodology summarized",
+                "approach investigated", "task-specific", "n/a",
+            )
+            vals = []
+            for b in blocks:
+                v = b.get(key, "").strip()
+                if v and not any(s in v.lower() for s in skip):
+                    vals.append(v)
+            return list(dict.fromkeys(vals))
+
+        methods = _valid_vals("method")
+        datasets = _valid_vals("dataset")
+        metrics = _valid_vals("metrics")
+        limits = _valid_vals("limitations")
+        futures = _valid_vals("future")
+
+        lim0_terms = self._extract_key_terms(limits[0] if limits else topic, max_terms=4)
+        lim0_focus = " ".join(lim0_terms[:3]) or topic
+        m0 = self._clean_entity_phrase(methods[0], 46) if methods else f"primary {topic} protocol"
+        m1 = self._clean_entity_phrase(methods[1], 46) if len(methods) > 1 else f"alternative {topic} methods"
+        ds0 = self._short_clause(datasets[0], 58) if datasets else f"isolated {topic} testbeds"
+        fut0 = self._clean_entity_phrase(futures[0], 60) if futures else f"broader multi-condition validation in {topic}"
+        met0 = self._short_clause(metrics[0], 48) if metrics else f"primary {topic} metrics"
 
         idx_a = _indices(0, 3)
         idx_b = _indices(1, 3)
         idx_c = _indices(2, 3)
         idx_d = _indices(0, 2) if len(blocks) > 1 else _indices(0, 1)
 
+        lim_a_evidence = limits[0] if limits else f"Analyzed studies ({_cite_titles(idx_a)}) note boundary constraints under isolated test settings."
+        lim_b_evidence = limits[1] if len(limits) > 1 else (limits[0] if limits else f"Evaluations across {_cite_titles(idx_b)} rely on disparate experimental scopes.")
+
         gaps = [
             {
-                "title": f"Cross-Condition Generalization & Robustness Deficit in {topic}",
-                "category": "D. Generalization gaps",
+                "title": f"{lim0_focus} Limitations Under {m0}",
+                "category": "A. Methodological gaps",
                 "gap_nature": "explicit_limitation",
                 "description": (
-                    f"Retrieved studies in {topic} predominantly validate models or protocols under narrow, controlled setups, "
-                    f"leaving transferability across unseen environments, domains, or operational regimes insufficiently established."
+                    f"While existing {topic} work explores {m0}, direct evidence in {_cite_titles(idx_a)} shows "
+                    f"persisting constraints around {self._short_clause(lim_a_evidence, 120)} that remain unresolved under standard settings."
                 ),
-                "evidence_from_limitations": _cite_limits(
-                    idx_a,
-                    f"Analyzed papers ({_cite_titles(idx_a)}) note boundary constraints under isolated test settings.",
-                ),
-                "evidence_from_methodology": f"Comparison across {_cite_titles(idx_a)} shows inconsistent out-of-distribution or multi-environment validation protocols.",
-                "what_existing_attempted": f"Single-setting optimization and localized validation reported in {_cite_titles(idx_a)}.",
-                "what_remains_unexplored": f"Unified domain-adaptive validation protocols capable of sustaining reliability across heterogeneous {topic} conditions.",
-                "why_it_matters": f"Reliable deployment of {topic} advances requires predictable behavior beyond narrow benchmark splits.",
+                "evidence_from_limitations": lim_a_evidence,
+                "evidence_from_methodology": f"Examined protocols ({m0}) in {_cite_titles(idx_a)} optimize primary behavior without explicitly isolating failure modes tied to {lim0_focus}.",
+                "what_existing_attempted": f"{m0} evaluated on {ds0}.",
+                "what_remains_unexplored": f"Mechanisms explicitly mitigating {lim0_focus} while preserving {met0}.",
+                "why_it_matters": f"Overcoming {lim0_focus} directly determines practical reliability and scientific ceiling in {topic}.",
                 "research_impact": "transformative",
-                "confidence_level": 0.88,
+                "confidence_level": 0.87,
                 "supporting_paper_indices": idx_a,
             },
             {
-                "title": f"Dataset Coverage & Standardized Benchmarking Gaps for {topic}",
-                "category": "B. Dataset gaps",
-                "gap_nature": "inferred",
+                "title": f"Unreconciled Comparison: {self._short_clause(m0, 32)} vs. {self._short_clause(m1, 32)}",
+                "category": "C. Evaluation gaps",
+                "gap_nature": "unexplored_combination",
                 "description": (
-                    f"Published evaluations across {topic} rely on fragmented or modest-scale datasets, hindering direct "
-                    f"apples-to-apples comparisons between competing methodologies."
+                    f"Studies in {topic} separately evaluate {m0} and {m1}, yet {_cite_titles(idx_b)} provide no unified comparison "
+                    f"on common conditions ({ds0}) using shared evaluation criteria ({met0})."
                 ),
-                "evidence_from_limitations": _cite_limits(
-                    idx_b,
-                    f"Evidence from {_cite_titles(idx_b)} reflects heterogeneous dataset splits and limited shared benchmark standardization.",
-                ),
-                "evidence_from_methodology": f"Studies in {_cite_titles(idx_b)} report non-uniform sample scopes and evaluation baselines.",
-                "what_existing_attempted": f"Independent small- or medium-scale study evaluations in {_cite_titles(idx_b)}.",
-                "what_remains_unexplored": f"Harmonized, reproducible multi-source benchmark suites covering edge conditions in {topic}.",
-                "why_it_matters": f"Shared high-coverage benchmarks accelerate cumulative scientific progress and prevent overfitting to isolated corpora in {topic}.",
+                "evidence_from_limitations": lim_b_evidence,
+                "evidence_from_methodology": f"Distinct experimental protocols across {_cite_titles(idx_b)} prevent direct isolation of component-level gains.",
+                "what_existing_attempted": f"Siloed validation of individual frameworks across separate cohorts or setups ({ds0}).",
+                "what_remains_unexplored": f"Head-to-head controlled ablation and hybrid synthesis bridging {self._short_clause(m0, 38)} with {self._short_clause(m1, 38)}.",
+                "why_it_matters": f"Establishes verifiable causal attribution of which design choices drive improvements in {topic}.",
                 "research_impact": "high",
                 "confidence_level": 0.84,
                 "supporting_paper_indices": idx_b,
             },
             {
-                "title": f"Methodological & Efficiency Trade-Offs Under Practical Constraints in {topic}",
-                "category": "F. Computational efficiency gaps",
-                "gap_nature": "unexplored_combination",
+                "title": f"Dataset & Experimental Scope Constraints ({self._short_clause(ds0, 44)})",
+                "category": "B. Dataset gaps",
+                "gap_nature": "inferred",
                 "description": (
-                    f"Existing {topic} approaches rarely co-optimize predictive/analytical accuracy alongside resource "
-                    f"efficiency, latency, or scalability under real-world operational constraints."
+                    f"Empirical claims in {topic} rest heavily on {ds0}, leaving sensitivity across broader regimes, "
+                    f"boundary stress cases, and independent replication cohorts under-characterized."
                 ),
-                "evidence_from_limitations": _cite_limits(
-                    idx_c,
-                    f"Literature ({_cite_titles(idx_c)}) emphasizes peak performance metrics over resource-constrained deployment feasibility.",
-                ),
-                "evidence_from_methodology": f"Minimal systematic reporting of compute cost, throughput, or hardware budgets across {_cite_titles(idx_c)}.",
-                "what_existing_attempted": f"Accuracy-centric optimization workflows evaluated in {_cite_titles(idx_c)}.",
-                "what_remains_unexplored": f"Pareto-optimal co-design balancing fidelity, resource footprint, and practical deployment in {topic}.",
-                "why_it_matters": f"Bridging the laboratory-to-practice efficiency gap unlocks scalable real-world adoption in {topic}.",
+                "evidence_from_limitations": "; ".join(limits[:2]) if limits else f"Non-uniform dataset and experimental sizing across {_cite_titles(idx_c)}.",
+                "evidence_from_methodology": f"Metrics ({met0}) are seldom accompanied by variance across heterogeneous scales or operating regimes.",
+                "what_existing_attempted": f"Localized validation within {ds0} across {_cite_titles(idx_c)}.",
+                "what_remains_unexplored": f"Multi-condition benchmark validation coupled with {fut0}.",
+                "why_it_matters": f"Prevents conclusions in {topic} from overfitting to idiosyncratic sample preparations or narrow conditions.",
                 "research_impact": "high",
                 "confidence_level": 0.82,
                 "supporting_paper_indices": idx_c,
             },
             {
-                "title": f"Reproducibility & Mechanistic Interpretability Standards in {topic}",
-                "category": "J. Reproducibility gaps",
+                "title": f"Translational & Multi-Objective Trade-Offs: {fut0}",
+                "category": "G. Real-world deployment gaps",
                 "gap_nature": "conflicting_evidence",
                 "description": (
-                    f"Variation in reported outcomes across {topic} studies points to incomplete reporting of ablations, "
-                    f"failure modes, and mechanistic interpretability linking design choices to observed gains."
+                    f"Prior literature in {topic} highlights conflicting priorities between peak benchmark metrics ({met0}) and "
+                    f"practical operational feasibility ({fut0})."
                 ),
-                "evidence_from_limitations": _cite_limits(
-                    idx_d,
-                    f"Retrieved metadata and abstracts for {_cite_titles(idx_d)} frequently omit full ablation and artifact disclosure.",
-                ),
-                "evidence_from_methodology": f"Divergent evaluation criteria and incomplete reproducibility reporting in {_cite_titles(idx_d)}.",
-                "what_existing_attempted": f"Aggregate performance reporting without uniform failure-mode audits in {_cite_titles(idx_d)}.",
-                "what_remains_unexplored": f"Standardized ablation, sensitivity, and interpretable causal diagnostics tailored to {topic}.",
-                "why_it_matters": f"Transparent interpretability and reproducibility strengthen scientific trust and accelerate follow-on innovation in {topic}.",
+                "evidence_from_limitations": limits[-1] if limits else f"Abstract/full-text reviews of {_cite_titles(idx_d)} note unmeasured trade-offs outside lab setups.",
+                "evidence_from_methodology": f"Inconsistent reporting of cost, scalability, and reproducibility artifacts in {_cite_titles(idx_d)}.",
+                "what_existing_attempted": f"Single-objective optimization reported in {_cite_titles(idx_d)}.",
+                "what_remains_unexplored": f"Co-validated Pareto design addressing {fut0} under realistic resource bounds.",
+                "why_it_matters": f"Directly accelerates translation of {topic} findings into dependable real-world practice.",
                 "research_impact": "high",
                 "confidence_level": 0.80,
                 "supporting_paper_indices": idx_d,
@@ -774,19 +850,48 @@ class LLMService:
         return {"gaps": gaps}
 
     def _extract_opportunities(self, user_prompt: str) -> Dict[str, Any]:
-        topic = self._extract_field(user_prompt, "Research Topic", ["Identified Gaps", "User Resource Constraints"]) or "Target Research Area"
+        topic = self._extract_field(user_prompt, "Research Topic", ["Research Question", "Corpus Titles", "Identified Gaps"]) or "Target Research Area"
+        question = self._extract_field(user_prompt, "Research Question", ["Corpus Titles", "Corpus Methods", "Identified Gaps"])
+        titles_raw = self._extract_field(user_prompt, "Corpus Titles", ["Corpus Methods", "Corpus Datasets", "Identified Gaps"])
+        methods_raw = self._extract_field(user_prompt, "Corpus Methods", ["Corpus Datasets", "Corpus Metrics", "Identified Gaps"])
+        datasets_raw = self._extract_field(user_prompt, "Corpus Datasets", ["Corpus Metrics", "Identified Gaps"])
+        metrics_raw = self._extract_field(user_prompt, "Corpus Metrics", ["Identified Gaps"])
         gaps_block = self._extract_field(user_prompt, "Identified Gaps", ["User Resource Constraints", "Generate structured JSON"])
         compute = self._extract_field(user_prompt, "- Compute", ["- Time Available"]) or "single_gpu"
         time_raw = self._extract_field(user_prompt, "- Time Available", ["- Experience Level"]) or "6 months"
         experience = self._extract_field(user_prompt, "- Experience Level", ["Generate structured JSON"]) or "intermediate"
 
-        # Parse bulleted gap titles
-        gap_titles = re.findall(r"-\s*Gap:\s*([^\n(]+)", gaps_block)
-        gap_titles = [g.strip() for g in gap_titles if g.strip()]
+        gap_titles = [g.strip() for g in re.findall(r"-\s*Gap:\s*([^\n(]+)", gaps_block) if g.strip()]
         while len(gap_titles) < 3:
-            gap_titles.append(f"Core Empirical & Methodological Gap in {topic}")
+            gap_titles.append(f"Primary methodological bottleneck in {topic}")
 
-        # Respect user's requested timeline ceiling when realistic
+        methods = [m.strip() for m in methods_raw.split(";") if m.strip() and "extracted study" not in m.lower()]
+        datasets = [d.strip() for d in datasets_raw.split(";") if d.strip() and "study benchmarks" not in d.lower()]
+        metrics = [m.strip() for m in metrics_raw.split(",") if m.strip() and "domain metrics" not in m.lower()]
+        titles = [t.strip() for t in titles_raw.split("|") if t.strip()]
+
+        m0 = self._clean_entity_phrase(methods[0], 44) if methods else f"leading {topic} baseline"
+        m1 = self._clean_entity_phrase(methods[1], 44) if len(methods) > 1 else f"complementary {topic} formulation"
+        ds_list = datasets[:3] if datasets else [f"Primary empirical datasets cited in {topic} corpus"]
+        met_list = metrics[:3] if metrics else [f"Primary quantitative {topic} metrics", "Variance across test regimes", "Resource / Cost Overhead"]
+
+        topic_terms = self._extract_key_terms(f"{topic} {question} {methods_raw}", max_terms=6)
+        focus_kw = topic_terms[0] if topic_terms else topic
+        focus_alt = topic_terms[1] if len(topic_terms) > 1 else focus_kw
+        gap0_short = self._short_clause(gap_titles[0], 46)
+        gap2_short = self._short_clause(gap_titles[2], 46)
+
+        low_text = f"{topic} {question} {methods_raw}".lower()
+        is_ml = any(k in low_text for k in ("neural", "deep learning", "transformer", "cnn", "gnn", "llm", "machine learning", "reinforcement learning", "autoencoder"))
+        if is_ml:
+            tools_beginner = ["Python", "PyTorch / Scikit-learn", "Weights & Biases / MLflow", "NumPy / Pandas"]
+            tools_inter = ["Python", "PyTorch", "Domain Preprocessing & Validation Pipeline", "Optuna / Experiment Suite"]
+            tools_adv = ["Python", "PyTorch", "Causal / Uncertainty Attribution Library", "Automated Ablation Harness"]
+        else:
+            tools_beginner = ["Python", "SciPy / NumPy / Pandas", "Statistical Analysis & Visualization Suite", f"{focus_kw} Simulation / Measurement Toolkit"]
+            tools_inter = ["Python", "Numerical & Domain Modeling Stack", f"{focus_kw} Characterization & Parameter Sweep Pipeline", "Reproducible Benchmark Suite"]
+            tools_adv = ["Python / High-Precision Solvers", f"Multiphysics / Mechanistic {focus_kw} Modeling Stack", "Sensitivity & Uncertainty Quantification Framework"]
+
         m_time = re.search(r"(\d+)", time_raw)
         user_months = int(m_time.group(1)) if m_time else 6
         beginner_months = max(2, min(user_months, 4))
@@ -795,97 +900,100 @@ class LLMService:
 
         low_compute = compute.lower() in {"cpu", "laptop", "minimal", "single_gpu"}
         compat_beginner = 0.94 if low_compute else 0.88
-        compat_inter = 0.86 if "gpu" in compute.lower() else 0.76
-        compat_adv = 0.84 if "cluster" in compute.lower() or "multi" in compute.lower() else 0.70
+        compat_inter = 0.86 if "gpu" in compute.lower() else 0.80
+        compat_adv = 0.84 if "cluster" in compute.lower() or "multi" in compute.lower() else 0.72
+
+        ref_paper_0 = f'"{self._short_clause(titles[0], 60)}"' if titles else f"leading {topic} baseline"
+        ref_paper_1 = f'"{self._short_clause(titles[1], 60)}"' if len(titles) > 1 else f"secondary {topic} study"
 
         return {
             "opportunities": [
                 {
-                    "title": f"Reproducible Cross-Baseline Benchmarking & Sensitivity Study for {topic}",
+                    "title": f"Comparative Benchmarking of {self._short_clause(m0, 34)} vs. {self._short_clause(m1, 34)} for {focus_kw}",
                     "implementation_level": "beginner",
                     "implementation_complexity": "low",
-                    "research_problem": f"Existing {topic} studies evaluate disparate baselines under inconsistent splits, obscuring true performance drivers ({gap_titles[1]}).",
-                    "motivation": f"Establish a rigorous, low-overhead empirical baseline suite tailored for {topic} within {beginner_months} months.",
-                    "novelty_hypothesis": f"Standardizing preprocessing, evaluation splits, and ablation controls across leading {topic} baselines will expose performance variance hidden by heterogeneous setups.",
-                    "proposed_solution": f"Design an open benchmarking protocol comparing representative {topic} methods under unified splits, sensitivity sweeps, and resource profiling.",
-                    "suggested_methodology": f"Controlled multi-baseline empirical evaluation with statistical significance testing and systematic sensitivity analysis for {topic}.",
-                    "potential_model_architecture": f"Modular Evaluation Pipeline wrapping top {topic} baseline implementations",
-                    "suitable_datasets": [f"Public benchmark datasets cited in retrieved {topic} corpus", "Cross-condition validation splits"],
-                    "required_tools": ["Python", "NumPy / SciPy / Pandas", "Scikit-learn or Domain Toolkit", "Experiment Tracking"],
-                    "experimental_design": f"Head-to-head comparison of 4-6 representative {topic} baselines across unified validation splits with variance and compute profiling.",
-                    "baselines_for_comparison": [f"Classical baseline in {topic}", "Leading published architecture from retrieved corpus"],
-                    "evaluation_metrics": ["Primary Domain Metric", "Variance / Confidence Interval", "Runtime & Memory Footprint"],
-                    "expected_contribution": f"A reproducible benchmark and diagnostic comparison clarifying baseline trade-offs in {topic}.",
+                    "research_problem": f"Prior studies ({ref_paper_0}; {ref_paper_1}) report differing configurations, leaving {gap_titles[1]} unresolved.",
+                    "motivation": f"Isolate the true drivers of {', '.join(met_list[:2])} across {topic} under controlled conditions within {beginner_months} months.",
+                    "novelty_hypothesis": f"Evaluating {m0} and {m1} under identical protocols on {ds_list[0]} will quantify sensitivity and identify previously confounded variance.",
+                    "proposed_solution": f"Construct a unified evaluation protocol benchmarking {m0} against {m1} with systematic parameter sweeps and error breakdowns.",
+                    "suggested_methodology": f"Controlled side-by-side empirical validation and statistical variance testing over {ds_list[0]}.",
+                    "potential_model_architecture": f"Unified Comparative Protocol ({self._short_clause(m0, 32)} vs {self._short_clause(m1, 32)})",
+                    "suitable_datasets": ds_list,
+                    "required_tools": tools_beginner,
+                    "experimental_design": f"Standardized multi-regime evaluation comparing {m0} and {m1} across identical splits/conditions from {ds_list[0]}.",
+                    "baselines_for_comparison": [m0, m1],
+                    "evaluation_metrics": met_list,
+                    "expected_contribution": f"A reproducible comparative baseline resolving empirical inconsistencies in {topic}.",
                     "estimated_timeline_months": beginner_months,
-                    "resource_requirements": f"Aligned with configured compute ({compute}); runnable on standard research workstation.",
-                    "potential_risks": ["Dataset preprocessing discrepancies across original publications."],
+                    "resource_requirements": f"Fits {compute} compute and {experience} experience level without specialized cluster scaling.",
+                    "potential_risks": [f"Incomplete reporting of exact parameters in {ref_paper_0}."],
                     "gap_strength_score": 0.84,
-                    "novelty_score": 0.79,
+                    "novelty_score": 0.78,
                     "feasibility_score": 0.93,
                     "significance_score": 0.83,
                     "resource_compatibility_score": compat_beginner,
-                    "overall_score": 0.85,
-                    "scoring_rationale": f"High feasibility for {experience} experience level and {compute} compute within {beginner_months} months.",
+                    "overall_score": 0.84,
+                    "scoring_rationale": f"Low-risk, high-clarity entry point aligned with {compute} compute and {beginner_months}-month horizon.",
                     "novelty_status": "potentially_novel",
-                    "novelty_evidence": f"Unified cross-baseline sensitivity benchmarking addresses standardization gaps surfaced in the retrieved {topic} literature.",
+                    "novelty_evidence": f"Addresses the missing unified comparison identified between {m0} and {m1}.",
                 },
                 {
-                    "title": f"Domain-Adaptive & Resource-Aware Framework for {topic}",
+                    "title": f"{focus_kw}-Guided {self._short_clause(m0, 36)} Design for {gap0_short}",
                     "implementation_level": "intermediate",
                     "implementation_complexity": "moderate",
-                    "research_problem": f"Current {topic} methods degrade under distribution shift and struggle with resource-efficiency constraints ({gap_titles[0]}).",
-                    "motivation": f"Bridge the gap between controlled laboratory evaluations and robust, scalable deployment in {topic}.",
-                    "novelty_hypothesis": f"Combining domain-invariant representation learning with resource-aware regularization will improve out-of-distribution generalization in {topic} without excessive overhead.",
-                    "proposed_solution": f"Formulate a two-stage adaptation pipeline that aligns features across heterogeneous {topic} conditions while enforcing efficiency constraints.",
-                    "suggested_methodology": f"Out-of-distribution adaptation combined with ablation-verified efficiency optimization on {topic} benchmarks.",
-                    "potential_model_architecture": f"Adaptive Feature Encoder + Regularized Task Head tailored for {topic}",
-                    "suitable_datasets": [f"Multi-source {topic} datasets identified during literature collection", "Held-out cross-domain test set"],
-                    "required_tools": ["Python", "PyTorch or Domain Simulation Stack", "Statistical Validation Suite"],
-                    "experimental_design": f"Leave-one-domain-out / cross-condition evaluation paired with controlled ablations on adaptation and complexity reduction.",
-                    "baselines_for_comparison": [f"Standard supervised {topic} baseline", "Unadapted state-of-the-art model from corpus"],
-                    "evaluation_metrics": ["Out-of-Distribution Performance", "Relative Generalization Drop", "Compute / Parameter Efficiency"],
-                    "expected_contribution": f"An empirically validated adaptation framework improving cross-condition reliability in {topic}.",
+                    "research_problem": f"{gap_titles[0]} limits existing approaches in {topic}, especially when addressing: {question or topic}.",
+                    "motivation": f"Directly improve {', '.join(met_list[:2])} while overcoming the primary failure mode reported in {ref_paper_0}.",
+                    "novelty_hypothesis": f"Integrating stabilization/conditioning mechanisms tailored to {focus_kw} directly into {m0} will mitigate degradation without sacrificing {met_list[0]}.",
+                    "proposed_solution": f"Formulate a coupled {focus_kw} pipeline combining core strengths of {m0} and {m1} with explicit constraint control targeting {self._short_clause(gap_titles[0], 70)}.",
+                    "suggested_methodology": f"Iterative design-of-experiments and component ablation over {ds_list[0]} targeting {focus_kw} trade-offs.",
+                    "potential_model_architecture": f"Coupled {focus_kw} Hybrid Framework ({self._short_clause(m0, 36)})",
+                    "suitable_datasets": ds_list,
+                    "required_tools": tools_inter,
+                    "experimental_design": f"Baseline vs. proposed hybrid ablation across standard and stress-test regimes tracking {met_list[0]}.",
+                    "baselines_for_comparison": [m0, m1, f"Unmodified reference implementation from {ref_paper_0}"],
+                    "evaluation_metrics": met_list,
+                    "expected_contribution": f"An empirically verified {focus_kw} design resolving key bottlenecks surfaced across {topic} papers.",
                     "estimated_timeline_months": inter_months,
-                    "resource_requirements": f"Configured compute ({compute}); single dedicated GPU or domain workstation recommended.",
-                    "potential_risks": ["Hyperparameter sensitivity when aligning sparse or noisy target-condition samples."],
+                    "resource_requirements": f"Matched to configured compute ({compute}) over {inter_months} months.",
+                    "potential_risks": [f"Trade-off tuning between {met_list[0]} and operational constraints under edge conditions."],
                     "gap_strength_score": 0.90,
                     "novelty_score": 0.87,
-                    "feasibility_score": 0.83,
+                    "feasibility_score": 0.84,
                     "significance_score": 0.89,
                     "resource_compatibility_score": compat_inter,
-                    "overall_score": 0.86,
-                    "scoring_rationale": f"Balanced novelty and strong feasibility targeting cross-condition robustness in {topic}.",
+                    "overall_score": 0.87,
+                    "scoring_rationale": f"Targets the highest-impact explicit gap ({self._short_clause(gap_titles[0], 55)}) with realistic {inter_months}-month execution.",
                     "novelty_status": "strongly_differentiated",
-                    "novelty_evidence": f"Directly targets the recurring generalization and efficiency limitations identified across {topic} papers.",
+                    "novelty_evidence": f"Combines elements from {m0} and {m1} specifically to address limitations cited in {ref_paper_0}.",
                 },
                 {
-                    "title": f"Mechanistically Interpretable & Causal Design Paradigm for {topic}",
+                    "title": f"Coupling {focus_kw} and {focus_alt} to Overcome {gap2_short} in {topic}",
                     "implementation_level": "advanced",
                     "implementation_complexity": "high",
-                    "research_problem": f"High-performing {topic} systems often act as opaque black boxes lacking mechanistic interpretability and verifiable failure diagnostics ({gap_titles[2]}).",
-                    "motivation": f"Enable trustworthy scientific insight and rigorous falsifiable validation for next-generation {topic} research.",
-                    "novelty_hypothesis": f"Embedding domain-grounded structural constraints and causal sensitivity diagnostics directly into the {topic} modeling pipeline will yield verifiable explanations alongside competitive accuracy.",
-                    "proposed_solution": f"Develop an interpretable framework uniting domain invariants, counterfactual perturbation tests, and structured uncertainty quantification for {topic}.",
-                    "suggested_methodology": f"Physics/domain-constrained modeling paired with systematic counterfactual and causal sensitivity validation.",
-                    "potential_model_architecture": f"Constrained Interpretable Architecture + Uncertainty & Diagnostic Verification Module",
-                    "suitable_datasets": [f"High-resolution multi-attribute {topic} corpora", "Synthetic perturbation / stress-test benchmarks"],
-                    "required_tools": ["Python", "PyTorch / Scientific Computing Stack", "Causal & Uncertainty Tooling"],
-                    "experimental_design": f"Evaluate primary task metrics alongside fidelity of mechanistic explanations, calibration under perturbation, and failure-case auditability.",
-                    "baselines_for_comparison": ["Unconstrained black-box SOTA", "Post-hoc explanation baselines"],
-                    "evaluation_metrics": ["Task Performance", "Explanation Fidelity / Plausibility", "Calibration Error under Shift"],
-                    "expected_contribution": f"A principled, interpretable paradigm advancing theoretical rigor and trustworthiness in {topic}.",
+                    "research_problem": f"Beyond single-condition performance, {gap_titles[2]} prevents predictive generalization across real-world {topic} regimes.",
+                    "motivation": f"Establish falsifiable, multi-objective validation linking underlying {focus_kw} mechanisms directly to observed outcomes.",
+                    "novelty_hypothesis": f"Coupling first-principles/domain constraints of {focus_kw} with multi-regime stress validation will outperform unconstrained baselines under distribution shifts.",
+                    "proposed_solution": f"Develop an end-to-end mechanistic and uncertainty-aware framework calibrated across diverse {topic} regimes ({', '.join(ds_list[:2])}).",
+                    "suggested_methodology": f"First-principles / mechanistic modeling paired with out-of-regime falsification tests across {', '.join(met_list[:2])}.",
+                    "potential_model_architecture": f"Mechanistic {focus_kw} Co-Design & Multi-Regime Verification System",
+                    "suitable_datasets": ds_list + [f"Out-of-regime {topic} validation cohort"],
+                    "required_tools": tools_adv,
+                    "experimental_design": f"Cross-regime stress tests, sensitivity attribution, and uncertainty calibration benchmarked against {m0} and {m1}.",
+                    "baselines_for_comparison": [f"Best-performing intermediate variant in {topic}", m0],
+                    "evaluation_metrics": met_list + ["Out-of-Regime Stability", "Calibration / Uncertainty Error"],
+                    "expected_contribution": f"A foundational, reproducible framework bridging theoretical mechanisms and practical deployment in {topic}.",
                     "estimated_timeline_months": adv_months,
-                    "resource_requirements": f"Higher experimental rigor (best suited if scaling beyond {compute}); {adv_months} months horizon.",
-                    "potential_risks": ["Incorporating strict domain constraints may require iterative tuning against expressive baselines."],
-                    "gap_strength_score": 0.91,
-                    "novelty_score": 0.92,
-                    "feasibility_score": 0.72,
-                    "significance_score": 0.94,
+                    "resource_requirements": f"Extended experimental/simulation budget ({adv_months} months; benefits from dedicated compute beyond minimal {compute}).",
+                    "potential_risks": [f"Data sparsity in extreme boundary regimes of {topic}."],
+                    "gap_strength_score": 0.92,
+                    "novelty_score": 0.93,
+                    "feasibility_score": 0.73,
+                    "significance_score": 0.95,
                     "resource_compatibility_score": compat_adv,
-                    "overall_score": 0.85,
-                    "scoring_rationale": f"High scientific upside targeting foundational interpretability and reproducibility gaps in {topic}.",
+                    "overall_score": 0.86,
+                    "scoring_rationale": f"High-significance dissertation/journal direction pushing mechanistic rigor in {topic}.",
                     "novelty_status": "potentially_novel",
-                    "novelty_evidence": f"Integrates domain-constrained modeling with falsifiable failure diagnostics missing from analyzed {topic} works.",
+                    "novelty_evidence": f"Unites mechanistic {focus_kw} constraints with cross-regime falsification absent from retrieved studies.",
                 },
             ]
         }
