@@ -122,34 +122,99 @@ class LLMService:
 
         return self._generate_contextual_text_fallback(system_prompt, user_prompt)
 
+    @staticmethod
+    def _extract_gemini_text(data: Dict[str, Any]) -> str:
+        """Extract generated text from Interactions API (`steps` / `outputs`) or generateContent (`candidates`)."""
+        # New Interactions schema: steps -> model_output -> content -> text
+        steps = data.get("steps")
+        if isinstance(steps, list):
+            parts: List[str] = []
+            for step in steps:
+                if isinstance(step, dict) and step.get("type") == "model_output":
+                    for item in step.get("content") or []:
+                        if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
+                            parts.append(item["text"])
+            if parts:
+                return "".join(parts)
+
+        # Legacy Interactions schema: outputs[-1].text
+        outputs = data.get("outputs")
+        if isinstance(outputs, list):
+            for out in reversed(outputs):
+                if isinstance(out, dict) and out.get("text"):
+                    return out["text"]
+
+        # Classic generateContent schema: candidates[0].content.parts[0].text
+        candidates = data.get("candidates")
+        if isinstance(candidates, list) and candidates:
+            parts = candidates[0].get("content", {}).get("parts", [])
+            if parts and isinstance(parts[0], dict) and parts[0].get("text"):
+                return parts[0]["text"]
+        return ""
+
     async def _call_gemini(self, system_prompt: str, user_prompt: str, response_json: bool = True) -> Any:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent?key={self.gemini_key}"
-        payload = {
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [{"text": f"{system_prompt}\n\nTask:\n{user_prompt}"}]
+        key = (self.gemini_key or "").strip()
+        model = (settings.GEMINI_MODEL or "gemini-3.5-flash-lite").strip()
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            # 1. Vertex AI Express Mode (`AQ.` keys)
+            if key.startswith("AQ."):
+                url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent"
+                headers = {"Content-Type": "application/json", "x-goog-api-key": key}
+                gen_cfg: Dict[str, Any] = {"temperature": 0.25}
+                if response_json:
+                    gen_cfg["responseMimeType"] = "application/json"
+                payload = {
+                    "contents": [{"role": "user", "parts": [{"text": f"{system_prompt}\n\nTask:\n{user_prompt}"}]}],
+                    "generationConfig": gen_cfg,
                 }
-            ],
-            "generationConfig": {
-                "temperature": 0.2,
-                "responseMimeType": "application/json" if response_json else "text/plain"
+                try:
+                    resp = await client.post(url, headers=headers, json=payload)
+                    if resp.status_code == 400 and response_json and "responseMimeType" in gen_cfg:
+                        payload["generationConfig"] = {"temperature": 0.25}
+                        resp = await client.post(url, headers=headers, json=payload)
+                    if resp.status_code == 200:
+                        text = self._extract_gemini_text(resp.json())
+                        return self._clean_json(text) if response_json else text
+                    logger.warning(f"Gemini Vertex Express API returned status {resp.status_code}: {resp.text[:300]}")
+                    return None
+                except Exception as e:
+                    logger.warning(f"Gemini Vertex request failed: {e}. Falling back.")
+                    return None
+
+            # 2. Google AI Studio / Gemini Developer API (`AIza...` keys) via Interactions API
+            interactions_url = "https://generativelanguage.googleapis.com/v1beta/interactions"
+            headers = {
+                "Content-Type": "application/json",
+                "x-goog-api-key": key,
+                "Api-Revision": "2026-05-20",
             }
-        }
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            try:
-                resp = await client.post(url, json=payload)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    text = data["candidates"][0]["content"]["parts"][0]["text"]
-                    if response_json:
-                        return self._clean_json(text)
-                    return text
-                logger.warning(f"Gemini API returned status {resp.status_code}: {resp.text[:300]}")
-                return None
-            except Exception as e:
-                logger.warning(f"Gemini request failed: {e}. Falling back.")
-                return None
+            for candidate_model in ([model] if model == "gemini-3.5-flash-lite" else [model, "gemini-3.5-flash-lite"]):
+                payload: Dict[str, Any] = {
+                    "model": candidate_model,
+                    "system_instruction": system_prompt,
+                    "input": user_prompt + ("\n\nReturn strictly valid JSON." if response_json else ""),
+                }
+                if response_json:
+                    payload["response_format"] = {"type": "text", "mime_type": "application/json"}
+                try:
+                    resp = await client.post(interactions_url, headers=headers, json=payload)
+                    if resp.status_code == 400 and response_json and "response_format" in payload:
+                        payload.pop("response_format", None)
+                        resp = await client.post(interactions_url, headers=headers, json=payload)
+                    if resp.status_code == 200:
+                        text = self._extract_gemini_text(resp.json())
+                        if text:
+                            return self._clean_json(text) if response_json else text
+                    if resp.status_code in (400, 404) and candidate_model != "gemini-3.5-flash-lite" and "no longer available" in resp.text.lower():
+                        logger.warning(f"Model {candidate_model} unavailable ({resp.status_code}); retrying with gemini-3.5-flash-lite.")
+                        continue
+                    logger.warning(f"Gemini Interactions API returned status {resp.status_code}: {resp.text[:300]}")
+                    break
+                except Exception as e:
+                    logger.warning(f"Gemini Interactions request failed: {e}. Falling back.")
+                    return None
+            return None
 
     async def _call_openai(self, system_prompt: str, user_prompt: str, response_json: bool = True) -> Any:
         url = "https://api.openai.com/v1/chat/completions"
