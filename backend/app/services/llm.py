@@ -66,10 +66,91 @@ _METRIC_PATTERNS = [
 
 
 class LLMService:
-    def __init__(self):
+    def __init__(self, task_role: str = "default"):
+        self.task_role = task_role
         self.openai_key = settings.OPENAI_API_KEY
         self.gemini_key = settings.GEMINI_API_KEY
         self.provider = settings.AI_PROVIDER
+
+    @staticmethod
+    def _infer_openai_endpoint(api_key: str, base_url: Optional[str], model: Optional[str]) -> tuple[str, str]:
+        """Resolve chat completions base URL & default model for OpenAI, Groq, OpenRouter, or custom endpoints."""
+        k = (api_key or "").strip()
+        clean_base = (base_url or "").strip().rstrip("/")
+        if not clean_base:
+            if k.startswith("gsk_"):
+                clean_base = "https://api.groq.com/openai/v1"
+            elif k.startswith("sk-or-"):
+                clean_base = "https://openrouter.ai/api/v1"
+            else:
+                clean_base = "https://api.openai.com/v1"
+
+        resolved_model = (model or "").strip()
+        if not resolved_model:
+            if "groq.com" in clean_base:
+                resolved_model = "llama-3.3-70b-versatile"
+            elif "openrouter.ai" in clean_base:
+                resolved_model = "openai/gpt-4o-mini"
+            else:
+                resolved_model = settings.OPENAI_MODEL or "gpt-4o"
+        return f"{clean_base}/chat/completions", resolved_model
+
+    def _get_provider_targets(self) -> List[Dict[str, Any]]:
+        """Build ordered list of live LLM backends based on task_role and configured keys."""
+        primary_prov = (self.provider or settings.AI_PROVIDER or "auto").strip().lower()
+        if primary_prov == "heuristics":
+            return []
+
+        targets: List[Dict[str, Any]] = []
+
+        # Dedicated keys for Cross-Paper Synthesis, Gap Detection, Opportunity Generation & Novelty Validation
+        if self.task_role == "gap_opportunity":
+            gap_prov = (settings.GAP_AI_PROVIDER or "auto").strip().lower()
+            if gap_prov == "heuristics":
+                return []
+
+            gap_oai_key = (settings.GAP_OPENAI_API_KEY or "").strip()
+            gap_gem_key = (settings.GAP_GEMINI_API_KEY or "").strip()
+            gap_gem_model = (settings.GAP_GEMINI_MODEL or settings.GEMINI_MODEL or "gemini-3.5-flash-lite").strip()
+
+            if len(gap_oai_key) > 8 and gap_prov in ["auto", "openai", "groq", "openrouter", "openai_compatible"]:
+                targets.append({
+                    "kind": "openai",
+                    "key": gap_oai_key,
+                    "base_url": settings.GAP_OPENAI_BASE_URL,
+                    "model": settings.GAP_OPENAI_MODEL,
+                    "label": "gap_openai",
+                })
+            if len(gap_gem_key) > 8 and gap_prov in ["auto", "gemini"]:
+                targets.append({
+                    "kind": "gemini",
+                    "key": gap_gem_key,
+                    "model": gap_gem_model,
+                    "label": "gap_gemini",
+                })
+
+        # Primary keys (used directly for default tasks, or as fallback if dedicated gap keys are unset/fail)
+        prim_gem_key = (self.gemini_key or settings.GEMINI_API_KEY or "").strip()
+        prim_oai_key = (self.openai_key or settings.OPENAI_API_KEY or "").strip()
+
+        if len(prim_gem_key) > 8 and primary_prov in ["auto", "gemini"]:
+            if not any(t["key"] == prim_gem_key for t in targets):
+                targets.append({
+                    "kind": "gemini",
+                    "key": prim_gem_key,
+                    "model": (settings.GEMINI_MODEL or "gemini-3.5-flash-lite").strip(),
+                    "label": "primary_gemini",
+                })
+        if len(prim_oai_key) > 8 and primary_prov in ["auto", "openai", "groq", "openrouter", "openai_compatible"]:
+            if not any(t["key"] == prim_oai_key for t in targets):
+                targets.append({
+                    "kind": "openai",
+                    "key": prim_oai_key,
+                    "base_url": settings.OPENAI_BASE_URL,
+                    "model": settings.OPENAI_MODEL,
+                    "label": "primary_openai",
+                })
+        return targets
 
     async def generate_json(
         self,
@@ -77,24 +158,23 @@ class LLMService:
         user_prompt: str,
         expected_schema: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        """Generate structured JSON response using Gemini, OpenAI, or topic-agnostic analytical extraction."""
-        provider = (self.provider or "auto").strip().lower()
-
-        if self.gemini_key and len(self.gemini_key.strip()) > 8 and provider in ["auto", "gemini"]:
+        """Generate structured JSON response using configured LLM targets or deterministic analytical extraction."""
+        for target in self._get_provider_targets():
             try:
-                res = await self._call_gemini(system_prompt, user_prompt, response_json=True)
+                if target["kind"] == "gemini":
+                    res = await self._call_gemini(
+                        system_prompt, user_prompt, response_json=True,
+                        api_key=target["key"], model=target["model"]
+                    )
+                else:
+                    res = await self._call_openai(
+                        system_prompt, user_prompt, response_json=True,
+                        api_key=target["key"], model=target.get("model"), base_url=target.get("base_url")
+                    )
                 if isinstance(res, dict) and res:
                     return res
             except Exception as e:
-                logger.warning(f"Gemini generation error: {e}. Falling back.")
-
-        if self.openai_key and len(self.openai_key.strip()) > 8 and provider in ["auto", "openai"]:
-            try:
-                res = await self._call_openai(system_prompt, user_prompt, response_json=True)
-                if isinstance(res, dict) and res:
-                    return res
-            except Exception as e:
-                logger.warning(f"OpenAI generation error: {e}. Falling back.")
+                logger.warning(f"{target['label']} JSON generation error: {e}. Trying next provider.")
 
         return self._scientific_rule_fallback(system_prompt, user_prompt)
 
@@ -104,23 +184,22 @@ class LLMService:
         user_prompt: str
     ) -> str:
         """Generate plain text response."""
-        provider = (self.provider or "auto").strip().lower()
-
-        if self.gemini_key and len(self.gemini_key.strip()) > 8 and provider in ["auto", "gemini"]:
+        for target in self._get_provider_targets():
             try:
-                res = await self._call_gemini(system_prompt, user_prompt, response_json=False)
+                if target["kind"] == "gemini":
+                    res = await self._call_gemini(
+                        system_prompt, user_prompt, response_json=False,
+                        api_key=target["key"], model=target["model"]
+                    )
+                else:
+                    res = await self._call_openai(
+                        system_prompt, user_prompt, response_json=False,
+                        api_key=target["key"], model=target.get("model"), base_url=target.get("base_url")
+                    )
                 if isinstance(res, str) and res.strip():
                     return res
             except Exception as e:
-                logger.warning(f"Gemini text error: {e}")
-
-        if self.openai_key and len(self.openai_key.strip()) > 8 and provider in ["auto", "openai"]:
-            try:
-                res = await self._call_openai(system_prompt, user_prompt, response_json=False)
-                if isinstance(res, str) and res.strip():
-                    return res
-            except Exception as e:
-                logger.warning(f"OpenAI text error: {e}")
+                logger.warning(f"{target['label']} text error: {e}. Trying next provider.")
 
         return self._generate_contextual_text_fallback(system_prompt, user_prompt)
 
@@ -154,9 +233,16 @@ class LLMService:
                 return parts[0]["text"]
         return ""
 
-    async def _call_gemini(self, system_prompt: str, user_prompt: str, response_json: bool = True) -> Any:
-        key = (self.gemini_key or "").strip()
-        model = (settings.GEMINI_MODEL or "gemini-3.5-flash-lite").strip()
+    async def _call_gemini(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        response_json: bool = True,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+    ) -> Any:
+        key = (api_key or self.gemini_key or settings.GEMINI_API_KEY or "").strip()
+        model = (model or settings.GEMINI_MODEL or "gemini-3.5-flash-lite").strip()
 
         async with httpx.AsyncClient(timeout=45.0) as client:
             # 1. Try Gemini Developer / Interactions API (supports both `AIza...` and 2026 `AQ.` AI Studio auth keys)
@@ -230,37 +316,57 @@ class LLMService:
                     logger.warning(f"Gemini Vertex request failed: {e}. Falling back.")
             return None
 
-    async def _call_openai(self, system_prompt: str, user_prompt: str, response_json: bool = True) -> Any:
-        url = "https://api.openai.com/v1/chat/completions"
+    async def _call_openai(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        response_json: bool = True,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        base_url: Optional[str] = None,
+    ) -> Any:
+        key = (api_key or self.openai_key or settings.OPENAI_API_KEY or "").strip()
+        url, resolved_model = self._infer_openai_endpoint(key, base_url or settings.OPENAI_BASE_URL, model)
         headers = {
-            "Authorization": f"Bearer {self.openai_key}",
-            "Content-Type": "application/json"
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
         }
         payload: Dict[str, Any] = {
-            "model": settings.OPENAI_MODEL,
+            "model": resolved_model,
             "messages": [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
+                {"role": "user", "content": user_prompt + ("\n\nReturn strictly valid JSON." if response_json else "")},
             ],
-            "temperature": 0.2
+            "temperature": 0.2,
         }
         if response_json:
             payload["response_format"] = {"type": "json_object"}
 
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            try:
-                resp = await client.post(url, headers=headers, json=payload)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    text = data["choices"][0]["message"]["content"]
-                    if response_json:
-                        return self._clean_json(text)
-                    return text
-                logger.warning(f"OpenAI API returned status {resp.status_code}: {resp.text[:300]}")
-                return None
-            except Exception as e:
-                logger.warning(f"OpenAI request failed: {e}. Falling back.")
-                return None
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            for attempt in range(3):
+                try:
+                    resp = await client.post(url, headers=headers, json=payload)
+                    if resp.status_code == 400 and response_json and "response_format" in payload:
+                        payload.pop("response_format", None)
+                        resp = await client.post(url, headers=headers, json=payload)
+                    if resp.status_code == 429 and attempt < 2:
+                        await asyncio.sleep(2.5 * (attempt + 1))
+                        continue
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        text = data["choices"][0]["message"]["content"]
+                        if response_json:
+                            return self._clean_json(text)
+                        return text
+                    logger.warning(f"OpenAI-compatible API ({resolved_model}) returned status {resp.status_code}: {resp.text[:300]}")
+                    return None
+                except Exception as e:
+                    if attempt < 2:
+                        await asyncio.sleep(1.5)
+                        continue
+                    logger.warning(f"OpenAI-compatible request failed: {e}. Falling back.")
+                    return None
+        return None
 
     def _clean_json(self, text: str) -> Dict[str, Any]:
         """Strip markdown fences or surrounding prose and parse a JSON object safely."""

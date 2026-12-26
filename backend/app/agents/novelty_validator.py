@@ -9,7 +9,7 @@ class NoveltyValidationAgent(BaseAgent):
             name="Novelty Validation Agent",
             description="Stress-tests proposed research opportunities against existing literature, detecting prior art collisions and validating differentiation strength."
         )
-        self.llm = LLMService()
+        self.llm = LLMService(task_role="gap_opportunity")
 
     async def execute(self, project_id: str, context: Dict[str, Any]) -> Dict[str, Any]:
         opportunities = context.get("opportunities") or []

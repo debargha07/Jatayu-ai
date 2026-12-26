@@ -32,12 +32,21 @@ class Settings(BaseSettings):
     TINYFISH_API_KEY: Optional[str] = None
     IEEE_API_KEY: Optional[str] = None
 
-    # AI / LLM configuration
-    AI_PROVIDER: str = "auto"  # 'gemini', 'openai', or 'heuristics'
+    # AI / LLM configuration (primary pipeline)
+    AI_PROVIDER: str = "auto"  # 'gemini', 'openai', 'groq', 'openrouter', or 'heuristics'
     OPENAI_API_KEY: Optional[str] = None
+    OPENAI_BASE_URL: Optional[str] = None
     OPENAI_MODEL: str = "gpt-4o"
     GEMINI_API_KEY: Optional[str] = None
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+
+    # Dedicated optional AI / LLM configuration for Synthesis, Gap Detection & Opportunity Generation
+    GAP_AI_PROVIDER: str = "auto"  # 'auto', 'gemini', 'openai', 'groq', 'openrouter', or 'heuristics'
+    GAP_GEMINI_API_KEY: Optional[str] = None
+    GAP_GEMINI_MODEL: Optional[str] = None
+    GAP_OPENAI_API_KEY: Optional[str] = None
+    GAP_OPENAI_BASE_URL: Optional[str] = None
+    GAP_OPENAI_MODEL: Optional[str] = None
 
     # Storage
     STORAGE_DIR: str = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "storage")

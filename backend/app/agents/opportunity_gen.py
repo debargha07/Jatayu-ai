@@ -9,7 +9,7 @@ class ResearchOpportunityGeneratorAgent(BaseAgent):
             name="Research Opportunity Generator",
             description="Transforms substantiated research gaps into viable, multi-tiered research proposals with transparent feasibility scoring."
         )
-        self.llm = LLMService()
+        self.llm = LLMService(task_role="gap_opportunity")
 
     async def execute(self, project_id: str, context: Dict[str, Any]) -> Dict[str, Any]:
         gaps = context.get("gaps") or []
@@ -98,7 +98,18 @@ class ResearchOpportunityGeneratorAgent(BaseAgent):
         """
 
         result = await self.llm.generate_json(system_prompt, user_prompt)
-        raw_opps = (result.get("opportunities") if isinstance(result, dict) else None) or []
+        raw_opps = None
+        if isinstance(result, dict):
+            raw_opps = (
+                result.get("opportunities")
+                or result.get("items")
+                or result.get("proposals")
+                or result.get("research_opportunities")
+            )
+        elif isinstance(result, list):
+            raw_opps = result
+        if not isinstance(raw_opps, list) or not raw_opps:
+            raw_opps = self.llm._extract_opportunities(user_prompt).get("opportunities", [])
 
         # Assign gap reference if available
         for i, opp in enumerate(raw_opps):

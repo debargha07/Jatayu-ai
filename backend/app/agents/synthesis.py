@@ -9,7 +9,7 @@ class CrossPaperSynthesisAgent(BaseAgent):
             name="Cross-Paper Synthesis Agent",
             description="Performs multi-paper comparative synthesis, identifying methodology consensus, conflicting findings, and paradigm shifts."
         )
-        self.llm = LLMService()
+        self.llm = LLMService(task_role="gap_opportunity")
 
     async def execute(self, project_id: str, context: Dict[str, Any]) -> Dict[str, Any]:
         papers = context.get("papers", [])

@@ -9,7 +9,7 @@ class ResearchGapDetectorAgent(BaseAgent):
             name="Research Gap Detection Agent",
             description="Mines literature limitations, evaluation omissions, and methodological blind spots to surface validated research gaps across 12 scientific categories."
         )
-        self.llm = LLMService()
+        self.llm = LLMService(task_role="gap_opportunity")
 
     async def execute(self, project_id: str, context: Dict[str, Any]) -> Dict[str, Any]:
         papers = context.get("papers", [])
@@ -91,7 +91,13 @@ class ResearchGapDetectorAgent(BaseAgent):
         """
 
         result = await self.llm.generate_json(system_prompt, user_prompt)
-        raw_gaps = (result.get("gaps") if isinstance(result, dict) else None) or []
+        raw_gaps = None
+        if isinstance(result, dict):
+            raw_gaps = result.get("gaps") or result.get("items") or result.get("research_gaps")
+        elif isinstance(result, list):
+            raw_gaps = result
+        if not isinstance(raw_gaps, list) or not raw_gaps:
+            raw_gaps = self.llm._extract_research_gaps(user_prompt).get("gaps", [])
 
         # Link supporting papers to gaps
         final_gaps = []
